@@ -1,10 +1,18 @@
 import os
 import logging
 import threading
+import asyncio
 from datetime import datetime, timedelta, timezone
 from flask import Flask
 from telegram import Update, ChatPermissions
 from telegram.ext import Application, CommandHandler, ContextTypes
+
+# --- ФИКС для Python 3.14 ---
+try:
+    asyncio.get_event_loop()
+except RuntimeError:
+    asyncio.set_event_loop(asyncio.new_event_loop())
+# ---------------------------
 
 # Логирование
 logging.basicConfig(
@@ -26,7 +34,7 @@ def run_web():
     port = int(os.environ.get("PORT", 10000))
     web_app.run(host="0.0.0.0", port=port)
 
-# --- Функция проверки: админ ли пользователь ---
+# --- Проверка: админ ли пользователь ---
 async def is_admin(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
     chat = update.effective_chat
     user = update.effective_user
@@ -41,7 +49,6 @@ async def mute(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not await is_admin(update, context):
         return
 
-    # Проверяем, ответил ли админ на чьё-то сообщение
     if not update.message.reply_to_message:
         await update.message.reply_text(
             "❌ Ответь на сообщение того, кого хочешь замутить.\n"
@@ -53,7 +60,6 @@ async def mute(update: Update, context: ContextTypes.DEFAULT_TYPE):
     target_user = update.message.reply_to_message.from_user
     chat_id = update.effective_chat.id
 
-    # Проверяем, не пытается ли админ замутить другого админа
     try:
         target_member = await update.effective_chat.get_member(target_user.id)
         if target_member.status in ("administrator", "creator"):
@@ -62,18 +68,15 @@ async def mute(update: Update, context: ContextTypes.DEFAULT_TYPE):
     except Exception:
         pass
 
-    # Читаем аргумент (время в минутах)
     args = context.args
     until_date = None
     duration_text = "навсегда"
 
     if args and args[0].isdigit():
         minutes = int(args[0])
-        # Telegram требует указывать время с точностью до секунд
         until_date = datetime.now(timezone.utc) + timedelta(minutes=minutes)
         duration_text = f"на {minutes} мин."
 
-    # Права: запрещаем всё
     permissions = ChatPermissions(
         can_send_messages=False,
         can_send_audios=False,
@@ -112,7 +115,6 @@ async def unmute(update: Update, context: ContextTypes.DEFAULT_TYPE):
     target_user = update.message.reply_to_message.from_user
     chat_id = update.effective_chat.id
 
-    # Разрешаем всё обратно (стандартные права)
     permissions = ChatPermissions(
         can_send_messages=True,
         can_send_audios=True,
