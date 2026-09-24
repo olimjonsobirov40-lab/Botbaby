@@ -30,6 +30,9 @@ muted: set[tuple[str, int]] = set()
 MUTE_ON = {".mute", "/mute"}
 MUTE_OFF = {".unmute", "/unmute"}
 
+# Лимит, чтобы не получить бан от Telegram за флуд
+SPAM_LIMIT = 50
+
 
 def load_state() -> None:
     if not STATE_FILE.is_file():
@@ -80,7 +83,9 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         "Подключите бота в Telegram Business и включите право удалять все сообщения.\n\n"
         "В личном чате:\n"
         ".mute — удалять новые сообщения собеседника\n"
-        ".unmute — снова пропускать сообщения"
+        ".unmute — снова пропускать сообщения\n\n"
+        "Спам:\n"
+        "/spam 5 привет — отправить «привет» 5 раз"
     )
 
 
@@ -94,6 +99,50 @@ async def owner_id(context: ContextTypes.DEFAULT_TYPE, connection_id: str) -> in
     owners[connection.id] = connection.user.id
     save_state()
     return connection.user.id
+
+
+# --- Команда /spam ---
+async def spam(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Спамит указанным текстом указанное количество раз."""
+    if not update.message:
+        return
+
+    args = context.args
+    if not args or len(args) < 2:
+        await update.message.reply_text(
+            "❌ Использование: `/spam <кол-во> <текст>`\n"
+            "Пример: `/spam 5 привет`",
+            parse_mode="Markdown",
+        )
+        return
+
+    if not args[0].isdigit():
+        await update.message.reply_text("❌ Первое значение должно быть числом. Пример: `/spam 5 привет`")
+        return
+
+    count = int(args[0])
+    text = " ".join(args[1:])
+
+    if count < 1:
+        await update.message.reply_text("❌ Число должно быть больше нуля.")
+        return
+
+    if count > SPAM_LIMIT:
+        await update.message.reply_text(
+            f"⚠️ Максимум {SPAM_LIMIT} сообщений за раз. Поставил {SPAM_LIMIT}."
+        )
+        count = SPAM_LIMIT
+
+    for i in range(count):
+        try:
+            await update.message.reply_text(text)
+        except Exception as e:
+            logging.exception("Ошибка при отправке спама: %s", e)
+            break
+        # Небольшая пауза, чтобы Telegram не счёл это флудом
+        await asyncio.sleep(0.3)
+
+    logging.info("Спам отправлен: %s раз, текст=%r", count, text)
 
 
 async def on_update(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -166,6 +215,7 @@ def main() -> None:
 
     app = Application.builder().token(TOKEN).build()
     app.add_handler(CommandHandler("start", start))
+    app.add_handler(CommandHandler("spam", spam))
     app.add_handler(TypeHandler(Update, on_update))
 
     print("Бот запущен...")
