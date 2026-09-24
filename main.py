@@ -22,12 +22,13 @@ logging.basicConfig(
 TOKEN = os.environ.get("BOT_TOKEN")
 STATE_FILE = Path(__file__).with_name("mute_state.json")
 
+# connection_id -> id владельца бизнес-аккаунта
 owners: dict[str, int] = {}
+# (connection_id, chat_id) — диалоги, где собеседник в муте
 muted: set[tuple[str, int]] = set()
 
 MUTE_ON = {".mute", "/mute"}
 MUTE_OFF = {".unmute", "/unmute"}
-
 SPAM_LIMIT = 50
 
 
@@ -78,10 +79,8 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
     await update.message.reply_text(
         "Привет! Я бот.\n\n"
-        "Команды:\n"
-        "/spam <кол-во> <текст> — отправить текст несколько раз\n"
-        "Пример: /spam 5 привет\n\n"
-        "В Telegram Business:\n"
+        "Команды в бизнес-чатах:\n"
+        ".spam <кол-во> <текст> — отправить текст несколько раз от твоего имени\n"
         ".mute — удалять новые сообщения собеседника\n"
         ".unmute — снова пропускать сообщения"
     )
@@ -99,48 +98,59 @@ async def owner_id(context: ContextTypes.DEFAULT_TYPE, connection_id: str) -> in
     return connection.user.id
 
 
-# --- Команда /spam (обычные чаты) ---
-async def spam(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Спамит указанным текстом указанное количество раз."""
-    if not update.message:
+# --- Команда .spam для бизнес-чатов ---
+async def business_spam(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Спамит в чат собеседника через Business-подключение."""
+    msg = update.business_message
+    if not msg or not msg.business_connection_id:
         return
 
-    args = context.args
-    if not args or len(args) < 2:
-        await update.message.reply_text(
-            "❌ Использование: /spam <кол-во> <текст>\nПример: /spam 5 привет"
+    connection_id = msg.business_connection_id
+    chat_id = msg.chat.id
+
+    # Проверяем, что команда от владельца бизнес-аккаунта
+    me = await owner_id(context, connection_id)
+    if me is None or msg.from_user.id != me:
+        return
+
+    text = (msg.text or "").strip()
+    # Проверяем, что это команда .spam
+    if not text.lower().startswith(".spam"):
+        return
+
+    args = text[5:].strip().split(maxsplit=1)
+    if len(args) < 2 or not args[0].isdigit():
+        await context.bot.send_message(
+            chat_id=chat_id,
+            text="❌ Использование: .spam <кол-во> <текст>\nПример: .spam 5 привет",
+            business_connection_id=connection_id
         )
-        return
-
-    if not args[0].isdigit():
-        await update.message.reply_text("❌ Первое значение должно быть числом. Пример: /spam 5 привет")
         return
 
     count = int(args[0])
-    text = " ".join(args[1:])
+    spam_text = args[1]
 
     if count < 1:
-        await update.message.reply_text("❌ Число должно быть больше нуля.")
         return
-
     if count > SPAM_LIMIT:
-        await update.message.reply_text(
-            f"⚠️ Максимум {SPAM_LIMIT} сообщений за раз. Поставил {SPAM_LIMIT}."
-        )
         count = SPAM_LIMIT
 
     for _ in range(count):
         try:
-            await update.message.reply_text(text)
+            await context.bot.send_message(
+                chat_id=chat_id,
+                text=spam_text,
+                business_connection_id=connection_id  # ключевой параметр
+            )
         except Exception as e:
-            logging.exception("Ошибка при отправке спама: %s", e)
+            logging.exception("Ошибка бизнес-спама: %s", e)
             break
         await asyncio.sleep(0.3)
 
-    logging.info("Спам отправлен: %s раз, текст=%r", count, text)
+    logging.info("Бизнес-спам: %s раз, текст=%r, chat=%s", count, spam_text, chat_id)
 
 
-# --- Обработка Business-обновлений (мут) ---
+# --- Обработка всех обновлений ---
 async def on_update(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     connection = update.business_connection
     if connection is not None:
@@ -172,6 +182,12 @@ async def on_update(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     text = (msg.text or "").strip().lower()
     from_owner = msg.from_user.id == me
 
+    # --- Команда .spam ---
+    if from_owner and text.startswith(".spam"):
+        await business_spam(update, context)
+        return
+
+    # --- Команды мута ---
     if from_owner and text in MUTE_ON | MUTE_OFF:
         if text in MUTE_ON:
             muted.add(key)
@@ -211,7 +227,6 @@ def main() -> None:
 
     app = Application.builder().token(TOKEN).build()
     app.add_handler(CommandHandler("start", start))
-    app.add_handler(CommandHandler("spam", spam))
     app.add_handler(TypeHandler(Update, on_update))
 
     print("Бот запущен...")
