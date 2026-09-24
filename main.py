@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 from flask import Flask
 from telegram import Update, ChatPermissions
 from telegram.ext import (
-    Application, CommandHandler, ChatJoinRequestHandler, 
+    Application, CommandHandler, ChatJoinRequestHandler,
     MessageHandler, ContextTypes, filters
 )
 
@@ -15,16 +15,14 @@ try:
     asyncio.get_event_loop()
 except RuntimeError:
     asyncio.set_event_loop(asyncio.new_event_loop())
-# ---------------------------
 
 logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
     level=logging.INFO
 )
-
 TOKEN = os.environ.get("BOT_TOKEN")
 
-# Хранилище: чаты, где включён мут (в оперативной памяти)
+# Хранилище: чаты, где включён Business-мут (в оперативке)
 muted_business_chats = set()
 
 # --- Веб-сервер для Render ---
@@ -36,17 +34,31 @@ def health():
     return "OK", 200
 
 def run_web():
-    port = int(os.environ.get("PORT", 10000))
-    web_app.run(host="0.0.0.0", port=port)
+    web_app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 10000)))
+
+# --- Команда /start ---
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Приветствие и справка."""
+    await update.message.reply_text(
+        "👋 Привет! Я бот-модератор.\n\n"
+        "🔹 *В группах:*\n"
+        "• `/mute` (ответом на сообщение) — мут навсегда\n"
+        "• `/mute 10` (ответом) — мут на 10 минут\n"
+        "• `/unmute` (ответом) — снять мут\n\n"
+        "🔹 *В личных чатах (Telegram Business):*\n"
+        "• `/mute` — удалять все новые сообщения собеседника\n"
+        "• `/unmute` — прекратить удаление\n\n"
+        "⚠️ Чтобы я работал в группе, сделай меня админом.",
+        parse_mode="Markdown"
+    )
 
 # --- Проверка: админ ли пользователь (для групп) ---
 async def is_admin(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
     chat = update.effective_chat
     if chat.type == "private":
         return False
-    user = update.effective_user
     try:
-        member = await chat.get_member(user.id)
+        member = await chat.get_member(update.effective_user.id)
         if member.status in ("administrator", "creator"):
             return True
     except Exception:
@@ -74,7 +86,7 @@ async def mute(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
     except Exception:
         pass
-    
+
     args = context.args
     until_date = None
     duration_text = "навсегда"
@@ -82,7 +94,7 @@ async def mute(update: Update, context: ContextTypes.DEFAULT_TYPE):
         minutes = int(args[0])
         until_date = datetime.now(timezone.utc) + timedelta(minutes=minutes)
         duration_text = f"на {minutes} мин."
-    
+
     permissions = ChatPermissions(
         can_send_messages=False, can_send_audios=False, can_send_documents=False,
         can_send_photos=False, can_send_videos=False, can_send_video_notes=False,
@@ -124,59 +136,61 @@ async def unmute(update: Update, context: ContextTypes.DEFAULT_TYPE):
 # --- Секретарь: одобрение заявок ---
 async def join_request(update: Update, context: ContextTypes.DEFAULT_TYPE):
     request = update.chat_join_request
-    user = request.from_user
-    chat = request.chat
-    logging.info(f"📨 Заявка: {user.full_name} (@{user.username}) в «{chat.title}»")
     try:
         await request.approve()
-        logging.info(f"✅ Пользователь {user.id} одобрен.")
+        logging.info(f"✅ Одобрен: {request.from_user.id}")
     except Exception as e:
-        logging.error(f"❌ Ошибка: {e}")
+        logging.error(f"❌ Ошибка одобрения: {e}")
 
-# --- BUSINESS: Обработка входящих сообщений ---
+# --- BUSINESS: автоматизация в личке ---
 async def business_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Срабатывает на сообщения в бизнес-чатах."""
+    """Обрабатывает сообщения в бизнес-чатах."""
     msg = update.business_message
     if not msg:
         return
-    
+
     chat_id = msg.chat.id
-    text = msg.text or ""
+    text = (msg.text or "").strip().lower()
     connection_id = msg.business_connection_id
-    
-    # Проверяем команды от тебя
-    if text.lower() == "/mute":
+
+    # Команды от тебя
+    if text == "/mute":
         muted_business_chats.add(chat_id)
-        await context.bot.send_message(chat_id, "🔇 Мут включён. Новые сообщения удаляются.")
+        await context.bot.send_message(
+            chat_id,
+            "🔇 Мут включён. Все новые сообщения собеседника будут удаляться."
+        )
         return
-    
-    if text.lower() == "/unmute":
+
+    if text == "/unmute":
         muted_business_chats.discard(chat_id)
-        await context.bot.send_message(chat_id, "🔊 Мут снят.")
+        await context.bot.send_message(chat_id, "🔊 Мут снят. Сообщения больше не удаляются.")
         return
-    
-    # Если чат в муте — удаляем сообщение
+
+    # Если чат в муте — удаляем входящее сообщение
     if chat_id in muted_business_chats:
         try:
             await context.bot.delete_business_messages(
                 business_connection_id=connection_id,
                 message_ids=[msg.message_id]
             )
+            logging.info(f"🗑 Удалено сообщение {msg.message_id} в чате {chat_id}")
         except Exception as e:
-            logging.error(f"Ошибка удаления: {e}")
+            logging.error(f"❌ Не удалось удалить: {e}")
 
 # --- Запуск ---
 def main():
     threading.Thread(target=run_web, daemon=True).start()
 
     app = Application.builder().token(TOKEN).build()
-    
-    # Обычные команды
+
+    # Команды
+    app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("mute", mute))
     app.add_handler(CommandHandler("unmute", unmute))
     app.add_handler(ChatJoinRequestHandler(join_request))
-    
-    # Business: ловим сообщения в бизнес-чатах
+
+    # Business: ловим все сообщения
     app.add_handler(MessageHandler(filters.ALL, business_message))
 
     print("Бот запущен...")
