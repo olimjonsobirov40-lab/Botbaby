@@ -42,12 +42,22 @@ welcome_chats: set[int] = set()
 antiflood_settings: dict[int, dict] = {}
 ANTIFLOOD_DEFAULT = {"limit": 5, "window": 10, "mute_seconds": 3600}
 
+# chat_id -> правила чата
+rules_text: dict[int, str] = {}
+
+# chat_id -> список расписаний
+# {"time": "10:00", "text": "...", "last_sent": "2026-09-25" | None}
+schedules: dict[int, list[dict]] = defaultdict(list)
+
+# connection_id -> список автоответов
+# {"trigger": "привет", "response": "Привет! Я занят."}
+autoreplies: dict[str, list[dict]] = defaultdict(list)
+
 stats: dict[str, int] = {
     "mutes": 0, "bans": 0, "kicks": 0, "warns": 0,
     "deleted": 0, "business_deleted": 0,
 }
 
-# Anti-flood: (chat_id, user_id) -> deque[datetime]
 flood_tracker: dict[tuple[int, int], deque] = defaultdict(
     lambda: deque(maxlen=50)
 )
@@ -95,6 +105,22 @@ def load_state() -> None:
             "mute_seconds": int(item["mute_seconds"]),
         }
 
+    for item in raw.get("rules_text", []):
+        rules_text[int(item["chat_id"])] = str(item["text"])
+
+    for item in raw.get("schedules", []):
+        schedules[int(item["chat_id"])].append({
+            "time": str(item["time"]),
+            "text": str(item["text"]),
+            "last_sent": item.get("last_sent"),
+        })
+
+    for item in raw.get("autoreplies", []):
+        autoreplies[str(item["connection_id"])].append({
+            "trigger": str(item["trigger"]),
+            "response": str(item["response"]),
+        })
+
     for k, v in raw.get("stats", {}).items():
         stats[k] = int(v)
 
@@ -120,6 +146,19 @@ def save_state() -> None:
         "welcome_chats": sorted(welcome_chats),
         "antiflood_settings": [
             {"chat_id": cid, **s} for cid, s in antiflood_settings.items()
+        ],
+        "rules_text": [
+            {"chat_id": cid, "text": txt} for cid, txt in rules_text.items()
+        ],
+        "schedules": [
+            {"chat_id": cid, "time": s["time"], "text": s["text"],
+             "last_sent": s.get("last_sent")}
+            for cid, lst in schedules.items() for s in lst
+        ],
+        "autoreplies": [
+            {"connection_id": cid, "trigger": a["trigger"],
+             "response": a["response"]}
+            for cid, lst in autoreplies.items() for a in lst
         ],
         "stats": stats,
     }
@@ -219,9 +258,43 @@ async def owner_id(context: ContextTypes.DEFAULT_TYPE, connection_id: str) -> in
     return conn.user.id
 
 
-# ---------- Справка ----------
-HELP_TEXT = (
-    "\U0001F916 *Бот-модератор*\n\n"
+# ---------- МЕНЮ ----------
+def main_menu_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton("Команды", callback_data="menu:commands"),
+            InlineKeyboardButton("Правила", callback_data="menu:rules"),
+        ],
+        [
+            InlineKeyboardButton("Помощь", callback_data="menu:help"),
+            InlineKeyboardButton("Статистика", callback_data="menu:stats"),
+        ],
+        [
+            InlineKeyboardButton("Бизнес", callback_data="menu:business"),
+        ],
+    ])
+
+
+MENU_GREETING = (
+    "\U0001F916 *Привет! Я бот-модератор.*\n\n"
+    "Выбери раздел ниже, чтобы посмотреть нужную информацию.\n\n"
+    "Если ты в группе — сделай меня админом.\n"
+    "Если хочешь мут в личке с другом — подключи меня через "
+    "Настройки \u2192 Telegram Business \u2192 Чат-боты."
+)
+
+
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not update.message:
+        return
+    await update.message.reply_text(
+        MENU_GREETING,
+        parse_mode="Markdown",
+        reply_markup=main_menu_keyboard(),
+    )
+
+
+MENU_COMMANDS = (
     "*Основные команды (в группах, где я админ):*\n"
     "\u2022 `/mute 10m спам` (ответом) \u2014 мут на 10 минут (причина)\n"
     "\u2022 `/mute` (ответом) \u2014 мут навсегда\n"
@@ -230,34 +303,87 @@ HELP_TEXT = (
     "\u2022 `/kick` (ответом) \u2014 кикнуть\n"
     "\u2022 `/unban` \u2014 разбанить (ответом или ID)\n"
     "\u2022 `/warn причина` (ответом) \u2014 предупреждение (3 = автомут 1ч)\n"
-    "\u2022 `/unwarn` (ответом) \u2014 снять предупреждение\n"
-    "\u2022 `/warns` (ответом) \u2014 показать предупреждения\n"
-    "\u2022 `/mutelist` \u2014 список замученных\n"
-    "\u2022 `/unmuteall` \u2014 снять мут со всех\n"
-    "\u2022 `/stats` \u2014 статистика\n\n"
-    "*Единицы времени:* `s` (сек), `m` (мин), `h` (час), `d` (день)\n\n"
-    "*Админские настройки:*\n"
-    "\u2022 `/addfilter слово` \u2014 добавить в стоп-слова\n"
-    "\u2022 `/delfilter слово` \u2014 удалить\n"
-    "\u2022 `/filters` \u2014 список стоп-слов\n"
-    "\u2022 `/welcome on|off` \u2014 приветствие новых\n"
-    "\u2022 `/antiflood on` / `off` \u2014 анти-флуд\n"
+    "\u2022 `/unwarn`, `/warns`, `/mutelist`, `/unmuteall`, `/stats`\n\n"
+    "*Настройки:*\n"
+    "\u2022 `/addfilter слово` / `/delfilter` / `/filters`\n"
+    "\u2022 `/welcome on|off`\n"
+    "\u2022 `/antiflood on | off | show | 20 15 5m`\n"
+    "\u2022 `/setrules текст` \u2014 задать правила чата\n"
+    "\u2022 `/schedule 10:00 текст` \u2014 отложенное сообщение\n"
+    "\u2022 `/listschedules`, `/delschedule N`\n\n"
+    "*Единицы времени:* `s`, `m`, `h`, `d` (сек, мин, час, день)"
+)
+
+MENU_HELP = (
+    "*Как пользоваться:*\n\n"
+    "1. Добавь меня в группу и сделай админом с правами "
+    "\u00abБлокировать участников\u00bb и \u00abУдалять сообщения\u00bb.\n\n"
+    "2. Отключи Privacy Mode в @BotFather, иначе я не вижу сообщения.\n\n"
+    "3. Чтобы мутить в личке с другом \u2014 включи Telegram Business "
+    "и подключи меня там.\n\n"
+    "*Примеры:*\n"
+    "\u2022 `/mute 30m` (ответом) \u2014 мут на 30 минут\n"
+    "\u2022 `/warn оффтоп` (ответом) \u2014 варн за оффтоп\n"
     "\u2022 `/antiflood 20 15 5m` \u2014 20 сообщ. за 15 сек, мут 5 мин\n"
-    "\u2022 `/antiflood show` \u2014 текущие настройки\n\n"
-    "*Telegram Business (личка с другом):*\n"
+    "\u2022 `/schedule 09:00 Доброе утро!` \u2014 приветствие по утрам\n"
+    "\u2022 В личке: `.mute 5m` \u2014 удалять сообщения 5 минут\n"
+    "\u2022 В личке: `.autoreply привет = Привет! Я скоро отвечу.`"
+)
+
+MENU_BUSINESS = (
+    "*Команды для Telegram Business (в личке с другом):*\n\n"
     "\u2022 `.mute 5m` \u2014 удалять новые сообщения 5 минут\n"
     "\u2022 `.mute` \u2014 навсегда\n"
     "\u2022 `.unmute` \u2014 снять\n"
-    "\u2022 `.businesslist` \u2014 список чатов с мутом"
+    "\u2022 `.businesslist` \u2014 список чатов с мутом\n"
+    "\u2022 `.autoreply привет = Привет! Я занят.` \u2014 автоответ\n"
+    "\u2022 `.autoreply list` \u2014 список автоответов\n"
+    "\u2022 `.autoreply del привет` \u2014 удалить автоответ\n\n"
+    "Автоответ срабатывает, когда друг пишет сообщение, содержащее триггер."
 )
 
 
-async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if update.message:
-        await update.message.reply_text(HELP_TEXT, parse_mode="Markdown")
+async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    q = update.callback_query
+    await q.answer()
+    data = q.data or ""
+    if not data.startswith("menu:"):
+        return
+    section = data.split(":", 1)[1]
+
+    if section == "commands":
+        text = MENU_COMMANDS
+    elif section == "rules":
+        chat_id = q.message.chat.id
+        text = rules_text.get(chat_id, "Правила чата пока не заданы.")
+        if not text.startswith("*"):
+            text = f"*Правила чата*\n\n{text}"
+    elif section == "help":
+        text = MENU_HELP
+    elif section == "stats":
+        text = (
+            "*Статистика:*\n"
+            f"\u2022 Мутов: {stats['mutes']}\n"
+            f"\u2022 Банов: {stats['bans']}\n"
+            f"\u2022 Киков: {stats['kicks']}\n"
+            f"\u2022 Варнов: {stats['warns']}\n"
+            f"\u2022 Удалено (группы): {stats['deleted']}\n"
+            f"\u2022 Удалено (business): {stats['business_deleted']}"
+        )
+    elif section == "business":
+        text = MENU_BUSINESS
+    else:
+        text = MENU_GREETING
+
+    try:
+        await q.edit_message_text(
+            text, parse_mode="Markdown", reply_markup=main_menu_keyboard()
+        )
+    except Exception:
+        await q.edit_message_text(text, reply_markup=main_menu_keyboard())
 
 
-# ---------- Модерация групп ----------
+# ---------- Групповые команды ----------
 async def group_mute(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     msg = update.message
     if not msg or not msg.reply_to_message:
@@ -653,6 +779,114 @@ async def antiflood_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     )
 
 
+async def setrules(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not await is_admin(update):
+        return
+    if not context.args:
+        await update.message.reply_text(
+            "Использование: /setrules текст правил\n"
+            "Или ответом на сообщение: /setrules"
+        )
+        return
+    text = " ".join(context.args)
+    rules_text[update.effective_chat.id] = text
+    save_state()
+    await update.message.reply_text("Правила сохранены. Проверить: /rules")
+
+
+async def rules_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    text = rules_text.get(update.effective_chat.id)
+    if not text:
+        await update.message.reply_text("Правила не заданы. /setrules текст")
+        return
+    await update.message.reply_text(f"*Правила чата:*\n\n{text}", parse_mode="Markdown")
+
+
+# ---------- Расписание ----------
+async def schedule_add(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not await is_admin(update):
+        return
+    msg = update.message
+    args = context.args or []
+    if len(args) < 2:
+        await msg.reply_text(
+            "Использование: /schedule HH:MM текст\n"
+            "Пример: /schedule 09:00 Доброе утро!"
+        )
+        return
+    time_str = args[0]
+    try:
+        hh, mm = time_str.split(":")
+        hh_i, mm_i = int(hh), int(mm)
+        if not (0 <= hh_i < 24 and 0 <= mm_i < 60):
+            raise ValueError
+    except Exception:
+        await msg.reply_text("Время в формате HH:MM, например 09:00")
+        return
+
+    text = " ".join(args[1:])
+    chat_id = update.effective_chat.id
+    schedules[chat_id].append({
+        "time": f"{hh_i:02d}:{mm_i:02d}",
+        "text": text,
+        "last_sent": None,
+    })
+    save_state()
+    await msg.reply_text(
+        f"Запланировано на {hh_i:02d}:{mm_i:02d} ежедневно.\n"
+        f"Текст: {text}"
+    )
+
+
+async def schedule_list(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    chat_id = update.effective_chat.id
+    lst = schedules.get(chat_id) or []
+    if not lst:
+        await update.message.reply_text("Расписаний нет.")
+        return
+    lines = ["*Расписания:*"]
+    for i, s in enumerate(lst, 1):
+        lines.append(f"{i}. {s['time']} \u2014 {s['text']}")
+    await update.message.reply_text("\n".join(lines), parse_mode="Markdown")
+
+
+async def schedule_del(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not await is_admin(update):
+        return
+    args = context.args or []
+    if not args or not args[0].isdigit():
+        await update.message.reply_text("Использование: /delschedule N")
+        return
+    chat_id = update.effective_chat.id
+    lst = schedules.get(chat_id) or []
+    idx = int(args[0]) - 1
+    if idx < 0 or idx >= len(lst):
+        await update.message.reply_text("Нет такого номера.")
+        return
+    removed = lst.pop(idx)
+    save_state()
+    await update.message.reply_text(f"Удалено: {removed['time']} \u2014 {removed['text']}")
+
+
+async def schedule_tick(context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Каждую минуту проверяем расписания и отправляем нужное."""
+    now = datetime.now(timezone.utc)
+    today = now.strftime("%Y-%m-%d")
+    hhmm = now.strftime("%H:%M")
+    changed = False
+    for chat_id, lst in list(schedules.items()):
+        for s in lst:
+            if s["time"] == hhmm and s.get("last_sent") != today:
+                try:
+                    await context.bot.send_message(chat_id=chat_id, text=s["text"])
+                    s["last_sent"] = today
+                    changed = True
+                except Exception:
+                    logging.exception("Не удалось отправить по расписанию: %s", chat_id)
+    if changed:
+        save_state()
+
+
 # ---------- Business ----------
 async def business_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     conn = update.business_connection
@@ -682,6 +916,7 @@ async def business_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     parts = text.split()
     command = parts[0] if parts else ""
 
+    # --- Команды владельца ---
     if from_owner:
         if command in {".mute", "/mute"}:
             seconds = parse_duration(parts[1]) if len(parts) > 1 else None
@@ -743,22 +978,122 @@ async def business_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -
                 pass
             return
 
-    if key not in muted_business or from_owner:
-        return
-    until = muted_business[key]
-    if until and until <= datetime.now(timezone.utc):
-        del muted_business[key]
-        save_state()
-        return
-    try:
-        await context.bot.delete_business_messages(
-            business_connection_id=connection_id,
-            message_ids=[msg.message_id],
-        )
-        stats["business_deleted"] += 1
-        save_state()
-    except Exception:
-        logging.exception("Не удалось удалить business-сообщение")
+        # --- Автоответы ---
+        if command in {".autoreply", "/autoreply"}:
+            raw = (msg.text or "").strip()[len(parts[0]):].strip()
+            sub = parts[1].lower() if len(parts) > 1 else ""
+
+            if sub == "list":
+                lst = autoreplies.get(connection_id) or []
+                if not lst:
+                    text_out = "Автоответов нет."
+                else:
+                    text_out = "Автоответы:\n" + "\n".join(
+                        f"\u2022 {a['trigger']} \u2192 {a['response']}"
+                        for a in lst
+                    )
+                try:
+                    await context.bot.send_message(
+                        chat_id=chat_id, text=text_out,
+                        business_connection_id=connection_id,
+                    )
+                except Exception:
+                    pass
+                return
+
+            if sub == "del" and len(parts) > 2:
+                trigger = parts[2].lower()
+                lst = autoreplies.get(connection_id, [])
+                before = len(lst)
+                autoreplies[connection_id] = [
+                    a for a in lst if a["trigger"] != trigger
+                ]
+                save_state()
+                result = "удалён" if len(autoreplies[connection_id]) < before else "не найден"
+                try:
+                    await context.bot.send_message(
+                        chat_id=chat_id, text=f"Автоответ «{trigger}» {result}.",
+                        business_connection_id=connection_id,
+                    )
+                except Exception:
+                    pass
+                return
+
+            # Добавление: .autoreply триггер = ответ
+            if "=" in raw:
+                left, right = raw.split("=", 1)
+                # left = ".autoreply триггер"
+                left_parts = left.strip().split(maxsplit=1)
+                if len(left_parts) < 2:
+                    try:
+                        await context.bot.send_message(
+                            chat_id=chat_id,
+                            text="Использование: .autoreply триггер = ответ",
+                            business_connection_id=connection_id,
+                        )
+                    except Exception:
+                        pass
+                    return
+                trigger = left_parts[1].strip().lower()
+                response = right.strip()
+                autoreplies[connection_id].append({
+                    "trigger": trigger, "response": response,
+                })
+                save_state()
+                try:
+                    await context.bot.send_message(
+                        chat_id=chat_id,
+                        text=f"Автоответ добавлен: «{trigger}» \u2192 {response}",
+                        business_connection_id=connection_id,
+                    )
+                except Exception:
+                    pass
+                return
+
+            try:
+                await context.bot.send_message(
+                    chat_id=chat_id,
+                    text="Использование:\n"
+                         ".autoreply привет = Привет! Я занят.\n"
+                         ".autoreply list\n"
+                         ".autoreply del привет",
+                    business_connection_id=connection_id,
+                )
+            except Exception:
+                pass
+            return
+
+    # --- Проверка мута ---
+    if key in muted_business and not from_owner:
+        until = muted_business[key]
+        if until and until <= datetime.now(timezone.utc):
+            del muted_business[key]
+            save_state()
+        else:
+            try:
+                await context.bot.delete_business_messages(
+                    business_connection_id=connection_id,
+                    message_ids=[msg.message_id],
+                )
+                stats["business_deleted"] += 1
+                save_state()
+            except Exception:
+                logging.exception("Не удалось удалить business-сообщение")
+            return
+
+    # --- Автоответы (если не в муте и пишет не владелец) ---
+    if not from_owner and text:
+        for a in autoreplies.get(connection_id, []):
+            if a["trigger"] in text:
+                try:
+                    await context.bot.send_message(
+                        chat_id=chat_id,
+                        text=a["response"],
+                        business_connection_id=connection_id,
+                    )
+                except Exception:
+                    logging.exception("Не удалось отправить автоответ")
+                break
 
 
 # ---------- Авто-задачи ----------
@@ -783,12 +1118,19 @@ async def auto_unmute(context: ContextTypes.DEFAULT_TYPE) -> None:
         save_state()
 
 
-# ---------- Inline кнопки ----------
+# ---------- Кнопки модерации ----------
 async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     q = update.callback_query
+    data = q.data or ""
+
+    # Меню
+    if data.startswith("menu:"):
+        await menu_callback(update, context)
+        return
+
     await q.answer()
     try:
-        action, chat_id, user_id = q.data.split(":")
+        action, chat_id, user_id = data.split(":")
         chat_id, user_id = int(chat_id), int(user_id)
     except Exception:
         return
@@ -818,7 +1160,7 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -
             await q.edit_message_text(f"Ошибка: {e}")
 
 
-# ---------- Обработка обычных сообщений ----------
+# ---------- Обычные сообщения ----------
 async def normal_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     msg = update.message or update.edited_message
     if not msg:
@@ -883,13 +1225,16 @@ async def normal_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     context.args = parts[1:]
 
     handlers = {
-        "/start": start, "/help": start,
+        "/start": start, "/help": start, "/menu": start,
         "/mute": group_mute, "/unmute": group_unmute,
         "/ban": group_ban, "/kick": group_kick, "/unban": group_unban,
         "/warn": group_warn, "/unwarn": group_unwarn, "/warns": group_warns,
         "/mutelist": mutelist, "/unmuteall": unmuteall, "/stats": stats_cmd,
         "/addfilter": addfilter, "/delfilter": delfilter, "/filters": filters_list,
         "/welcome": welcome_toggle, "/antiflood": antiflood_cmd,
+        "/setrules": setrules, "/rules": rules_cmd,
+        "/schedule": schedule_add, "/listschedules": schedule_list,
+        "/delschedule": schedule_del,
     }
     handler = handlers.get(command)
     if handler:
@@ -911,6 +1256,7 @@ def main() -> None:
 
     if app.job_queue:
         app.job_queue.run_repeating(auto_unmute, interval=60, first=10)
+        app.job_queue.run_repeating(schedule_tick, interval=60, first=20)
 
     print("Бот запущен...")
     app.run_polling(
