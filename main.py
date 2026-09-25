@@ -25,6 +25,11 @@ logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
     level=logging.INFO,
 )
+# --- Скрываем токен из логов httpx ---
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("telegram.ext.Application").setLevel(logging.WARNING)
+# --------------------------------------
+
 TOKEN = os.environ.get("BOT_TOKEN")
 LOG_CHANNEL = os.environ.get("LOG_CHANNEL_ID")
 STATE_FILE = Path(__file__).with_name("state.json")
@@ -1408,19 +1413,45 @@ async def business_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -
 async def auto_unmute(context: ContextTypes.DEFAULT_TYPE) -> None:
     now = datetime.now(timezone.utc)
     changed = False
+
+    # --- Группы ---
     for (cid, uid), until in list(muted_groups.items()):
         if until and until <= now:
+            logging.info("Авто-размут группы: chat=%s user=%s", cid, uid)
             try:
                 await context.bot.restrict_chat_member(
                     chat_id=cid, user_id=uid, permissions=full_permissions())
-            except Exception:
-                logging.exception("Авто-размут: %s %s", cid, uid)
+            except Exception as e:
+                logging.warning("Не удалось снять мут (уже снят?): %s", e)
             del muted_groups[(cid, uid)]
             changed = True
-    for key, until in list(muted_business.items()):
+            try:
+                await context.bot.send_message(
+                    chat_id=cid,
+                    text="🔊 Время мута истекло, мут снят автоматически.\n"
+                         "⚠️ Пожалуйста, больше не нарушай правила чата!")
+                logging.info("Уведомление о размуте отправлено в %s", cid)
+            except Exception as e:
+                logging.exception("Не удалось отправить уведомление: %s", e)
+
+    # --- Business ---
+    for (connection_id, chat_id), until in list(muted_business.items()):
         if until and until <= now:
-            del muted_business[key]
+            logging.info("Авто-размут business: conn=%s chat=%s",
+                         connection_id, chat_id)
+            del muted_business[(connection_id, chat_id)]
             changed = True
+            try:
+                await context.bot.send_message(
+                    chat_id=chat_id,
+                    text="🔊 Время мута истекло, мут снят автоматически.\n"
+                         "⚠️ Пожалуйста, больше не нарушай правила!",
+                    business_connection_id=connection_id)
+                logging.info("Уведомление о размуте отправлено в business %s",
+                             chat_id)
+            except Exception as e:
+                logging.exception("Не удалось отправить business-уведомление: %s", e)
+
     if changed:
         save_state()
 
@@ -1557,6 +1588,9 @@ def main() -> None:
     if app.job_queue:
         app.job_queue.run_repeating(auto_unmute, interval=60, first=10)
         app.job_queue.run_repeating(schedule_tick, interval=60, first=20)
+        logging.info("JobQueue запущен: авто-размут каждые 60 сек.")
+    else:
+        logging.error("JobQueue НЕ доступен! Установи python-telegram-bot[job-queue].")
 
     print("Бот запущен...")
     app.run_polling(
