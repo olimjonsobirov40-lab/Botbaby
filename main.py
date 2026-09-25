@@ -2,13 +2,11 @@ import os
 import json
 import time
 import logging
-import threading
 import asyncio
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from collections import defaultdict, deque
 
-from flask import Flask
 from telegram import (
     Update, ChatPermissions, InlineKeyboardButton, InlineKeyboardMarkup,
 )
@@ -30,6 +28,7 @@ logging.getLogger("httpx").setLevel(logging.WARNING)
 logging.getLogger("telegram.ext.Application").setLevel(logging.WARNING)
 
 TOKEN = os.environ.get("BOT_TOKEN")
+WEBHOOK_URL = os.environ.get("WEBHOOK_URL")
 LOG_CHANNEL = os.environ.get("LOG_CHANNEL_ID")
 STATE_FILE = Path(__file__).with_name("state.json")
 
@@ -176,20 +175,6 @@ def save_state() -> None:
     )
 
 
-# ---------- Веб-сервер ----------
-web_app = Flask(__name__)
-
-
-@web_app.route("/")
-@web_app.route("/health")
-def health():
-    return "OK", 200
-
-
-def run_web() -> None:
-    web_app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 10000)))
-
-
 # ---------- Утилиты ----------
 def parse_duration(s: str) -> int | None:
     s = (s or "").lower().strip()
@@ -271,12 +256,10 @@ async def owner_id(context: ContextTypes.DEFAULT_TYPE, connection_id: str) -> in
 def schedule_group_unmute(context: ContextTypes.DEFAULT_TYPE,
                           chat_id: int, user_id: int,
                           when: datetime) -> None:
-    """Планирует точное снятие мута в группе."""
     if not context.job_queue:
         logging.error("JobQueue недоступен — не могу запланировать снятие мута")
         return
     name = f"unmute_g_{chat_id}_{user_id}"
-    # Убираем старую задачу, если есть
     for j in context.job_queue.get_jobs_by_name(name):
         j.schedule_removal()
     context.job_queue.run_once(
@@ -292,7 +275,6 @@ def schedule_group_unmute(context: ContextTypes.DEFAULT_TYPE,
 def schedule_business_unmute(context: ContextTypes.DEFAULT_TYPE,
                              connection_id: str, chat_id: int,
                              when: datetime) -> None:
-    """Планирует точное снятие мута в business-чате."""
     if not context.job_queue:
         logging.error("JobQueue недоступен — не могу запланировать снятие мута")
         return
@@ -310,7 +292,6 @@ def schedule_business_unmute(context: ContextTypes.DEFAULT_TYPE,
 
 
 async def scheduled_group_unmute(context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Срабатывает точно в момент окончания мута в группе."""
     data = context.job.data
     cid = data["chat_id"]
     uid = data["user_id"]
@@ -340,7 +321,6 @@ async def scheduled_group_unmute(context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def scheduled_business_unmute(context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Срабатывает точно в момент окончания мута в business-чате."""
     data = context.job.data
     connection_id = data["connection_id"]
     chat_id = data["chat_id"]
@@ -368,7 +348,6 @@ async def scheduled_business_unmute(context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def auto_unmute(context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Страховка: снимает просроченные муты, если плановая задача не сработала."""
     now = datetime.now(timezone.utc)
     changed = False
 
@@ -488,8 +467,8 @@ MENU_GREETING = (
 MENU_COMMANDS_HEADER = (
     "*\U0001F4CB Команды*\n\n"
     "Выбери категорию:\n"
-    "\u2022 *Для групп* \u2014 команды с `/`, работают в группах.\n"
-    "\u2022 *Для личных чатов* \u2014 команды с `.`, работают в личке (Business)."
+    "\u2022 *Для групп* \u2014 команды с `/`.\n"
+    "\u2022 *Для личных чатов* \u2014 команды с `.` (Business)."
 )
 
 MENU_HELP = (
@@ -525,52 +504,38 @@ COMMAND_DETAILS = {
         "\u2022 `/mute 5m` \u2014 5 минут\n"
         "\u2022 `/mute 2h` \u2014 2 часа\n"
         "\u2022 `/mute 1d` \u2014 1 день\n"
-        "\u2022 `/mute 30m спам` \u2014 с причиной\n\n"
-        "*Единицы:* `s`, `m`, `h`, `d`."
+        "\u2022 `/mute 30m спам` \u2014 с причиной"
     ),
-    "unmute": (
-        "*🔊 /unmute*\n\n"
-        "Снимает мут. Ответь на сообщение пользователя и напиши `/unmute`."
-    ),
-    "ban": "*🔨 /ban*\n\nНавсегда банит. Ответь на сообщение и напиши `/ban`.",
-    "kick": "*👢 /kick*\n\nКикает. Ответь на сообщение и напиши `/kick`.",
+    "unmute": "*🔊 /unmute*\n\nСнимает мут (ответом).",
+    "ban": "*🔨 /ban*\n\nНавсегда банит (ответом).",
+    "kick": "*👢 /kick*\n\nКикает (ответом).",
     "unban": "*♻️ /unban*\n\nСнимает бан. Ответом или по ID.",
-    "warn": (
-        "*⚠️ /warn*\n\n"
-        "3 предупреждения = автомут на 1 час.\n"
-        "Ответь: `/warn причина`"
-    ),
+    "warn": "*⚠️ /warn*\n\n3 предупреждения = автомут на 1 час.",
     "warns": "*📋 /warns*\n\nПоказывает предупреждения (ответом).",
     "unwarn": "*🧹 /unwarn*\n\nСбрасывает предупреждения (ответом).",
     "mutelist": "*📜 /mutelist*\n\nСписок замученных в чате.",
     "unmuteall": "*🔓 /unmuteall*\n\nСнять мут со всех.",
     "antiflood": (
         "*🌊 /antiflood*\n\n"
-        "*Формат:* `<лимит> <окно_сек> <длительность>`\n\n"
-        "\u2022 `/antiflood on` \u2014 вкл\n"
-        "\u2022 `/antiflood off` \u2014 выкл\n"
-        "\u2022 `/antiflood show` \u2014 показать\n"
-        "\u2022 `/antiflood 20 15 5m` \u2014 20 сообщ. за 15 сек, мут на 5 мин"
+        "`/antiflood on` \u2014 вкл\n"
+        "`/antiflood off` \u2014 выкл\n"
+        "`/antiflood show` \u2014 показать\n"
+        "`/antiflood 20 15 5m` \u2014 20 сообщ. за 15 сек, мут на 5 мин"
     ),
-    "welcome": "*👋 /welcome*\n\nПриветствие. `/welcome on` / `off`",
+    "welcome": "*👋 /welcome*\n\n`/welcome on` / `off`",
     "addfilter": "*🚫 /addfilter*\n\nДобавить стоп-слово.",
     "delfilter": "*✅ /delfilter*\n\nУдалить стоп-слово.",
     "setrules": "*📜 /setrules*\n\nЗадать правила чата.",
     "rules": "*📖 /rules*\n\nПоказать правила.",
-    "schedule": (
-        "*⏰ /schedule*\n\n"
-        "`/schedule 09:00 Доброе утро!`\n"
-        "Управление: `/listschedules`, `/delschedule N`"
-    ),
+    "schedule": "*⏰ /schedule*\n\n`/schedule 09:00 текст`",
     "delschedule": "*🗑 /delschedule*\n\nУдалить расписание.",
     "stats": "*📊 /stats*\n\nСтатистика бота.",
     "business": "*💼 Business*\n\nКоманды для личных чатов.",
     "bmute": (
         "*🔇 .mute*\n\n"
-        "Удалять сообщения собеседника.\n\n"
-        "\u2022 `.mute` \u2014 навсегда\n"
-        "\u2022 `.mute 5m` \u2014 5 минут\n"
-        "\u2022 `.mute 2h` \u2014 2 часа"
+        "`.mute` \u2014 навсегда\n"
+        "`.mute 5m` \u2014 5 минут\n"
+        "`.mute 2h` \u2014 2 часа"
     ),
     "bunmute": "*🔊 .unmute*\n\nСнять мут в личке.",
     "blist": "*📜 .businesslist*\n\nСписок чатов с мутом.",
@@ -704,7 +669,6 @@ async def group_mute(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         stats["mutes"] += 1
         save_state()
 
-        # Планируем точное снятие мута
         if until_date:
             schedule_group_unmute(context, update.effective_chat.id,
                                   target.id, until_date)
@@ -1415,7 +1379,6 @@ async def business_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -
             muted_business[key] = until
             stats["antiflood_triggers"] += 1
             save_state()
-            # Планируем точное снятие
             schedule_business_unmute(context, connection_id, chat_id, until)
             try:
                 await context.bot.send_message(
@@ -1534,7 +1497,6 @@ async def normal_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
                     muted_groups[(msg.chat.id, msg.from_user.id)] = until
                     stats["antiflood_triggers"] += 1
                     save_state()
-                    # Планируем точное снятие
                     schedule_group_unmute(context, msg.chat.id,
                                           msg.from_user.id, until)
                     await msg.reply_text(
@@ -1571,13 +1533,15 @@ async def normal_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 
 def main() -> None:
     if not TOKEN:
-        raise SystemExit("Задайте BOT_TOKEN")
+        raise SystemExit("Задайте BOT_TOKEN в Environment на Render")
+    if not WEBHOOK_URL:
+        raise SystemExit("Задайте WEBHOOK_URL в Environment на Render")
 
     load_state()
-    threading.Thread(target=run_web, daemon=True).start()
 
     app = Application.builder().token(TOKEN).build()
 
+    # Порядок групп обработчиков важен
     app.add_handler(TypeHandler(Update, business_handler), group=1)
     app.add_handler(TypeHandler(Update, normal_handler), group=2)
     app.add_handler(CallbackQueryHandler(callback_handler), group=0)
@@ -1585,19 +1549,21 @@ def main() -> None:
     if app.job_queue:
         app.job_queue.run_repeating(auto_unmute, interval=60, first=10)
         app.job_queue.run_repeating(schedule_tick, interval=60, first=20)
-        logging.info("JobQueue работает: авто-размут каждые 60 сек.")
+        logging.info("JobQueue работает.")
     else:
-        logging.error("JobQueue НЕТ!")
+        logging.error("JobQueue НЕТ! Установи python-telegram-bot[job-queue].")
 
-    print("Бот запущен...")
-    app.run_polling(
-        allowed_updates=[
-            "message", "edited_message",
-            "callback_query",
-            "business_connection", "business_message", "edited_business_message",
-        ]
+    PORT = int(os.environ.get("PORT", 10000))
+    print(f"Бот запущен через вебхук на порту {PORT}...")
+
+    app.run_webhook(
+        listen="0.0.0.0",
+        port=PORT,
+        url_path=TOKEN,
+        webhook_url=f"{WEBHOOK_URL}/{TOKEN}",
+        drop_pending_updates=True,
     )
 
 
 if __name__ == "__main__":
-    main()
+    main() 
