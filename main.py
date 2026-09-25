@@ -38,19 +38,11 @@ warns: dict[tuple[int, int], int] = {}
 filter_words: set[str] = set()
 welcome_chats: set[int] = set()
 
-# chat_id -> {"limit": int, "window": int, "mute_seconds": int}
 antiflood_settings: dict[int, dict] = {}
 ANTIFLOOD_DEFAULT = {"limit": 5, "window": 10, "mute_seconds": 3600}
 
-# chat_id -> правила чата
 rules_text: dict[int, str] = {}
-
-# chat_id -> список расписаний
-# {"time": "10:00", "text": "...", "last_sent": "2026-09-25" | None}
 schedules: dict[int, list[dict]] = defaultdict(list)
-
-# connection_id -> список автоответов
-# {"trigger": "привет", "response": "Привет! Я занят."}
 autoreplies: dict[str, list[dict]] = defaultdict(list)
 
 stats: dict[str, int] = {
@@ -258,60 +250,62 @@ async def owner_id(context: ContextTypes.DEFAULT_TYPE, connection_id: str) -> in
     return conn.user.id
 
 
-# ---------- МЕНЮ ----------
+# ==================== МЕНЮ ====================
+
 def main_menu_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([
         [
-            InlineKeyboardButton("Команды", callback_data="menu:commands"),
-            InlineKeyboardButton("Правила", callback_data="menu:rules"),
+            InlineKeyboardButton("📋 Команды", callback_data="menu:commands"),
+            InlineKeyboardButton("📖 Правила", callback_data="menu:rules"),
         ],
         [
-            InlineKeyboardButton("Помощь", callback_data="menu:help"),
-            InlineKeyboardButton("Статистика", callback_data="menu:stats"),
+            InlineKeyboardButton("❓ Помощь", callback_data="menu:help"),
+            InlineKeyboardButton("📊 Статистика", callback_data="menu:stats"),
         ],
         [
-            InlineKeyboardButton("Бизнес", callback_data="menu:business"),
+            InlineKeyboardButton("💼 Business", callback_data="menu:business"),
         ],
     ])
+
+
+def commands_keyboard() -> InlineKeyboardMarkup:
+    rows = [
+        [InlineKeyboardButton("/mute", callback_data="cmd:mute"),
+         InlineKeyboardButton("/unmute", callback_data="cmd:unmute")],
+        [InlineKeyboardButton("/ban", callback_data="cmd:ban"),
+         InlineKeyboardButton("/kick", callback_data="cmd:kick")],
+        [InlineKeyboardButton("/unban", callback_data="cmd:unban"),
+         InlineKeyboardButton("/warn", callback_data="cmd:warn")],
+        [InlineKeyboardButton("/warns", callback_data="cmd:warns"),
+         InlineKeyboardButton("/unwarn", callback_data="cmd:unwarn")],
+        [InlineKeyboardButton("/mutelist", callback_data="cmd:mutelist"),
+         InlineKeyboardButton("/unmuteall", callback_data="cmd:unmuteall")],
+        [InlineKeyboardButton("/antiflood", callback_data="cmd:antiflood"),
+         InlineKeyboardButton("/welcome", callback_data="cmd:welcome")],
+        [InlineKeyboardButton("/addfilter", callback_data="cmd:addfilter"),
+         InlineKeyboardButton("/delfilter", callback_data="cmd:delfilter")],
+        [InlineKeyboardButton("/setrules", callback_data="cmd:setrules"),
+         InlineKeyboardButton("/rules", callback_data="cmd:rules")],
+        [InlineKeyboardButton("/schedule", callback_data="cmd:schedule"),
+         InlineKeyboardButton("/delschedule", callback_data="cmd:delschedule")],
+        [InlineKeyboardButton("/stats", callback_data="cmd:stats"),
+         InlineKeyboardButton("/business", callback_data="cmd:business")],
+        [InlineKeyboardButton("⬅️ Назад", callback_data="menu:main")],
+    ]
+    return InlineKeyboardMarkup(rows)
 
 
 MENU_GREETING = (
     "\U0001F916 *Привет! Я бот-модератор.*\n\n"
     "Выбери раздел ниже, чтобы посмотреть нужную информацию.\n\n"
-    "Если ты в группе — сделай меня админом.\n"
-    "Если хочешь мут в личке с другом — подключи меня через "
+    "Если ты в группе \u2014 сделай меня админом.\n"
+    "Если хочешь мут в личке с другом \u2014 подключи меня через "
     "Настройки \u2192 Telegram Business \u2192 Чат-боты."
 )
 
-
-async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not update.message:
-        return
-    await update.message.reply_text(
-        MENU_GREETING,
-        parse_mode="Markdown",
-        reply_markup=main_menu_keyboard(),
-    )
-
-
-MENU_COMMANDS = (
-    "*Основные команды (в группах, где я админ):*\n"
-    "\u2022 `/mute 10m спам` (ответом) \u2014 мут на 10 минут (причина)\n"
-    "\u2022 `/mute` (ответом) \u2014 мут навсегда\n"
-    "\u2022 `/unmute` (ответом) \u2014 снять мут\n"
-    "\u2022 `/ban` (ответом) \u2014 забанить\n"
-    "\u2022 `/kick` (ответом) \u2014 кикнуть\n"
-    "\u2022 `/unban` \u2014 разбанить (ответом или ID)\n"
-    "\u2022 `/warn причина` (ответом) \u2014 предупреждение (3 = автомут 1ч)\n"
-    "\u2022 `/unwarn`, `/warns`, `/mutelist`, `/unmuteall`, `/stats`\n\n"
-    "*Настройки:*\n"
-    "\u2022 `/addfilter слово` / `/delfilter` / `/filters`\n"
-    "\u2022 `/welcome on|off`\n"
-    "\u2022 `/antiflood on | off | show | 20 15 5m`\n"
-    "\u2022 `/setrules текст` \u2014 задать правила чата\n"
-    "\u2022 `/schedule 10:00 текст` \u2014 отложенное сообщение\n"
-    "\u2022 `/listschedules`, `/delschedule N`\n\n"
-    "*Единицы времени:* `s`, `m`, `h`, `d` (сек, мин, час, день)"
+MENU_COMMANDS_HEADER = (
+    "*\U0001F4CB Все команды бота*\n\n"
+    "Нажми на любую команду, чтобы увидеть подробное описание."
 )
 
 MENU_HELP = (
@@ -321,7 +315,7 @@ MENU_HELP = (
     "2. Отключи Privacy Mode в @BotFather, иначе я не вижу сообщения.\n\n"
     "3. Чтобы мутить в личке с другом \u2014 включи Telegram Business "
     "и подключи меня там.\n\n"
-    "*Примеры:*\n"
+    "*Быстрые примеры:*\n"
     "\u2022 `/mute 30m` (ответом) \u2014 мут на 30 минут\n"
     "\u2022 `/warn оффтоп` (ответом) \u2014 варн за оффтоп\n"
     "\u2022 `/antiflood 20 15 5m` \u2014 20 сообщ. за 15 сек, мут 5 мин\n"
@@ -338,29 +332,268 @@ MENU_BUSINESS = (
     "\u2022 `.businesslist` \u2014 список чатов с мутом\n"
     "\u2022 `.autoreply привет = Привет! Я занят.` \u2014 автоответ\n"
     "\u2022 `.autoreply list` \u2014 список автоответов\n"
-    "\u2022 `.autoreply del привет` \u2014 удалить автоответ\n\n"
-    "Автоответ срабатывает, когда друг пишет сообщение, содержащее триггер."
+    "\u2022 `.autoreply del привет` \u2014 удалить автоответ"
 )
+
+
+# ---------- Детали по командам ----------
+COMMAND_DETAILS = {
+    "mute": (
+        "*Команда /mute*\n\n"
+        "\U0001F539 *Что делает:*\n"
+        "Запрещает пользователю писать, отправлять медиа, стикеры, "
+        "голосовые и т.д.\n\n"
+        "\U0001F539 *Как использовать:*\n"
+        "Ответь на сообщение нарушителя и напиши команду.\n\n"
+        "\U0001F539 *Варианты длительности:*\n"
+        "\u2022 `/mute` \u2014 мут *навсегда*\n"
+        "\u2022 `/mute 30` \u2014 на 30 *минут*\n"
+        "\u2022 `/mute 30s` \u2014 на 30 *секунд*\n"
+        "\u2022 `/mute 10m` \u2014 на 10 *минут*\n"
+        "\u2022 `/mute 2h` \u2014 на 2 *часа*\n"
+        "\u2022 `/mute 1d` \u2014 на 1 *день*\n"
+        "\u2022 `/mute 30m спам` \u2014 на 30 минут с причиной\n\n"
+        "\U0001F539 *Единицы:*\n"
+        "`s` \u2014 секунды, `m` \u2014 минуты, `h` \u2014 часы, `d` \u2014 дни.\n"
+        "Без буквы \u2014 по умолчанию минуты.\n\n"
+        "\U0001F539 *Требования:*\n"
+        "Ты админ чата, бот \u2014 админ с правом \u00abБлокировать участников\u00bb."
+    ),
+    "unmute": (
+        "*Команда /unmute*\n\n"
+        "\U0001F539 *Что делает:*\n"
+        "Снимает мут с пользователя и возвращает все права.\n\n"
+        "\U0001F539 *Как использовать:*\n"
+        "Ответь на сообщение того, кого нужно размутить, и напиши `/unmute`.\n\n"
+        "\U0001F539 *Кто может:*\n"
+        "Только администраторы чата."
+    ),
+    "ban": (
+        "*Команда /ban*\n\n"
+        "\U0001F539 *Что делает:*\n"
+        "Навсегда банит пользователя \u2014 он вылетает из чата "
+        "и больше не может вернуться по ссылке.\n\n"
+        "\U0001F539 *Как использовать:*\n"
+        "Ответь на сообщение нарушителя и напиши `/ban`.\n\n"
+        "\U0001F539 *Отличие от /kick:*\n"
+        "При бане пользователь не может вернуться, при кике \u2014 может."
+    ),
+    "kick": (
+        "*Команда /kick*\n\n"
+        "\U0001F539 *Что делает:*\n"
+        "Удаляет пользователя из чата, но он может вернуться по ссылке.\n\n"
+        "\U0001F539 *Как использовать:*\n"
+        "Ответь на сообщение нарушителя и напиши `/kick`."
+    ),
+    "unban": (
+        "*Команда /unban*\n\n"
+        "\U0001F539 *Что делает:*\n"
+        "Снимает бан с пользователя.\n\n"
+        "\U0001F539 *Как использовать:*\n"
+        "\u2022 Ответом на сообщение: `/unban`\n"
+        "\u2022 По ID: `/unban 123456789`"
+    ),
+    "warn": (
+        "*Команда /warn*\n\n"
+        "\U0001F539 *Что делает:*\n"
+        "Выдаёт предупреждение. После *3 предупреждений* \u2014 автомут на 1 час.\n\n"
+        "\U0001F539 *Как использовать:*\n"
+        "Ответь на сообщение и напиши `/warn причина`.\n"
+        "Пример: `/warn оффтоп`"
+    ),
+    "warns": (
+        "*Команда /warns*\n\n"
+        "\U0001F539 *Что делает:*\n"
+        "Показывает, сколько предупреждений у пользователя.\n\n"
+        "\U0001F539 *Как использовать:*\n"
+        "Ответь на сообщение и напиши `/warns`."
+    ),
+    "unwarn": (
+        "*Команда /unwarn*\n\n"
+        "\U0001F539 *Что делает:*\n"
+        "Сбрасывает все предупреждения пользователя.\n\n"
+        "\U0001F539 *Как использовать:*\n"
+        "Ответь на сообщение и напиши `/unwarn`."
+    ),
+    "mutelist": (
+        "*Команда /mutelist*\n\n"
+        "\U0001F539 *Что делает:*\n"
+        "Показывает список всех замученных в этом чате и оставшееся время.\n\n"
+        "\U0001F539 *Как использовать:*\n"
+        "Просто напиши `/mutelist` в чате."
+    ),
+    "unmuteall": (
+        "*Команда /unmuteall*\n\n"
+        "\U0001F539 *Что делает:*\n"
+        "Снимает мут со *всех* замученных в этом чате.\n\n"
+        "\U0001F539 *Как использовать:*\n"
+        "`/unmuteall` \u2014 только для админов."
+    ),
+    "antiflood": (
+        "*Команда /antiflood*\n\n"
+        "\U0001F539 *Что делает:*\n"
+        "Автоматически мутит за флуд \u2014 если пользователь отправил "
+        "много сообщений за короткое время.\n\n"
+        "\U0001F539 *Как настроить:*\n"
+        "\u2022 `/antiflood on` \u2014 включить (5 сообщ. / 10 сек \u2192 мут 1 час)\n"
+        "\u2022 `/antiflood off` \u2014 выключить\n"
+        "\u2022 `/antiflood show` \u2014 показать текущие настройки\n"
+        "\u2022 `/antiflood 20 15 5m` \u2014 20 сообщ. за 15 сек \u2192 мут 5 минут\n"
+        "\u2022 `/antiflood 10 30 2h` \u2014 10 сообщ. за 30 сек \u2192 мут 2 часа\n\n"
+        "\U0001F539 *Формат:*\n"
+        "`/antiflood <лимит> <окно_в_сек> <длительность_мута>`"
+    ),
+    "welcome": (
+        "*Команда /welcome*\n\n"
+        "\U0001F539 *Что делает:*\n"
+        "Включает или выключает приветствие новых участников.\n\n"
+        "\U0001F539 *Как использовать:*\n"
+        "\u2022 `/welcome on` \u2014 включить\n"
+        "\u2022 `/welcome off` \u2014 выключить"
+    ),
+    "addfilter": (
+        "*Команда /addfilter*\n\n"
+        "\U0001F539 *Что делает:*\n"
+        "Добавляет слово в стоп-лист. Если кто-то напишет это слово, "
+        "бот удалит сообщение.\n\n"
+        "\U0001F539 *Как использовать:*\n"
+        "`/addfilter мат` \u2014 добавить слово\n"
+        "`/addfilter реклама`"
+    ),
+    "delfilter": (
+        "*Команда /delfilter*\n\n"
+        "\U0001F539 *Что делает:*\n"
+        "Удаляет слово из стоп-листа.\n\n"
+        "\U0001F539 *Как использовать:*\n"
+        "`/delfilter мат`"
+    ),
+    "setrules": (
+        "*Команда /setrules*\n\n"
+        "\U0001F539 *Что делает:*\n"
+        "Задаёт правила чата. Их потом можно показать командой `/rules` "
+        "или из меню кнопкой \u00abПравила\u00bb.\n\n"
+        "\U0001F539 *Как использовать:*\n"
+        "`/setrules 1. Будь вежлив. 2. Без мата.`"
+    ),
+    "rules": (
+        "*Команда /rules*\n\n"
+        "\U0001F539 *Что делает:*\n"
+        "Показывает правила чата.\n\n"
+        "\U0001F539 *Как использовать:*\n"
+        "`/rules` \u2014 просто напиши в чат."
+    ),
+    "schedule": (
+        "*Команда /schedule*\n\n"
+        "\U0001F539 *Что делает:*\n"
+        "Откладывает сообщение \u2014 бот отправит его каждый день "
+        "в указанное время.\n\n"
+        "\U0001F539 *Как использовать:*\n"
+        "`/schedule 09:00 Доброе утро!`\n"
+        "`/schedule 18:00 Не забудьте про правила`\n\n"
+        "\U0001F539 *Управление:*\n"
+        "\u2022 `/listschedules` \u2014 показать все\n"
+        "\u2022 `/delschedule 1` \u2014 удалить №1\n\n"
+        "\u26A0\uFE0F *Важно:* время указывается в UTC. "
+        "Для Ташкента (UTC+5) вычитай 5 часов: 14:00 по Ташкенту = 09:00 UTC."
+    ),
+    "delschedule": (
+        "*Команда /delschedule*\n\n"
+        "\U0001F539 *Что делает:*\n"
+        "Удаляет запланированное сообщение по номеру.\n\n"
+        "\U0001F539 *Как использовать:*\n"
+        "1. `/listschedules` \u2014 узнать номера\n"
+        "2. `/delschedule 2` \u2014 удалить №2"
+    ),
+    "stats": (
+        "*Команда /stats*\n\n"
+        "\U0001F539 *Что делает:*\n"
+        "Показывает статистику бота: сколько мутов, банов, киков, "
+        "варнов и удалённых сообщений.\n\n"
+        "\U0001F539 *Как использовать:*\n"
+        "`/stats` \u2014 просто напиши в чат."
+    ),
+    "business": (
+        "*Business-команды*\n\n"
+        "\U0001F539 *Только в личке с другом* (после подключения через "
+        "Настройки \u2192 Telegram Business \u2192 Чат-боты).\n\n"
+        "\U0001F539 *Мут:*\n"
+        "\u2022 `.mute` \u2014 удалять все новые сообщения навсегда\n"
+        "\u2022 `.mute 30` \u2014 на 30 минут\n"
+        "\u2022 `.mute 5m` \u2014 на 5 минут\n"
+        "\u2022 `.mute 2h` \u2014 на 2 часа\n"
+        "\u2022 `.unmute` \u2014 снять мут\n"
+        "\u2022 `.businesslist` \u2014 список чатов с мутом\n\n"
+        "\U0001F539 *Автоответы:*\n"
+        "\u2022 `.autoreply привет = Привет! Я занят.`\n"
+        "\u2022 `.autoreply list` \u2014 все автоответы\n"
+        "\u2022 `.autoreply del привет` \u2014 удалить"
+    ),
+}
+
+
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not update.message:
+        return
+    await update.message.reply_text(
+        MENU_GREETING,
+        parse_mode="Markdown",
+        reply_markup=main_menu_keyboard(),
+    )
 
 
 async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     q = update.callback_query
     await q.answer()
     data = q.data or ""
-    if not data.startswith("menu:"):
-        return
-    section = data.split(":", 1)[1]
 
-    if section == "commands":
-        text = MENU_COMMANDS
-    elif section == "rules":
+    if data == "menu:main":
+        await q.edit_message_text(
+            MENU_GREETING,
+            parse_mode="Markdown",
+            reply_markup=main_menu_keyboard(),
+        )
+        return
+
+    if data == "menu:commands":
+        await q.edit_message_text(
+            MENU_COMMANDS_HEADER,
+            parse_mode="Markdown",
+            reply_markup=commands_keyboard(),
+        )
+        return
+
+    if data.startswith("cmd:"):
+        key = data.split(":", 1)[1]
+        text = COMMAND_DETAILS.get(key, "Информация недоступна.")
+        back = InlineKeyboardMarkup([
+            [InlineKeyboardButton("⬅️ К списку команд", callback_data="menu:commands")],
+            [InlineKeyboardButton("🏠 В главное меню", callback_data="menu:main")],
+        ])
+        try:
+            await q.edit_message_text(text, parse_mode="Markdown", reply_markup=back)
+        except Exception:
+            await q.edit_message_text(text, reply_markup=back)
+        return
+
+    if data == "menu:rules":
         chat_id = q.message.chat.id
-        text = rules_text.get(chat_id, "Правила чата пока не заданы.")
-        if not text.startswith("*"):
+        text = rules_text.get(chat_id)
+        if not text:
+            text = "Правила чата пока не заданы.\nАдмин может задать их командой `/setrules текст`."
+        else:
             text = f"*Правила чата*\n\n{text}"
-    elif section == "help":
-        text = MENU_HELP
-    elif section == "stats":
+        await q.edit_message_text(
+            text, parse_mode="Markdown", reply_markup=main_menu_keyboard()
+        )
+        return
+
+    if data == "menu:help":
+        await q.edit_message_text(
+            MENU_HELP, parse_mode="Markdown", reply_markup=main_menu_keyboard()
+        )
+        return
+
+    if data == "menu:stats":
         text = (
             "*Статистика:*\n"
             f"\u2022 Мутов: {stats['mutes']}\n"
@@ -370,20 +603,20 @@ async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             f"\u2022 Удалено (группы): {stats['deleted']}\n"
             f"\u2022 Удалено (business): {stats['business_deleted']}"
         )
-    elif section == "business":
-        text = MENU_BUSINESS
-    else:
-        text = MENU_GREETING
-
-    try:
         await q.edit_message_text(
             text, parse_mode="Markdown", reply_markup=main_menu_keyboard()
         )
-    except Exception:
-        await q.edit_message_text(text, reply_markup=main_menu_keyboard())
+        return
+
+    if data == "menu:business":
+        await q.edit_message_text(
+            MENU_BUSINESS, parse_mode="Markdown", reply_markup=main_menu_keyboard()
+        )
+        return
 
 
-# ---------- Групповые команды ----------
+# ==================== Групповые команды ====================
+
 async def group_mute(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     msg = update.message
     if not msg or not msg.reply_to_message:
@@ -648,7 +881,6 @@ async def stats_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     )
 
 
-# ---------- Настройки группы ----------
 async def addfilter(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not await is_admin(update):
         return
@@ -704,7 +936,7 @@ async def antiflood_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     if not args:
         await update.message.reply_text(
             "Использование:\n"
-            "/antiflood on \u2014 включить (по умолчанию 5 сообщ. / 10 сек, мут 1 час)\n"
+            "/antiflood on \u2014 включить (5 сообщ. / 10 сек, мут 1 час)\n"
             "/antiflood off \u2014 выключить\n"
             "/antiflood 20 15 5m \u2014 20 сообщ. за 15 сек, мут 5 минут\n"
             "/antiflood show \u2014 текущие настройки"
@@ -784,8 +1016,7 @@ async def setrules(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
     if not context.args:
         await update.message.reply_text(
-            "Использование: /setrules текст правил\n"
-            "Или ответом на сообщение: /setrules"
+            "Использование: /setrules текст правил"
         )
         return
     text = " ".join(context.args)
@@ -802,7 +1033,6 @@ async def rules_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await update.message.reply_text(f"*Правила чата:*\n\n{text}", parse_mode="Markdown")
 
 
-# ---------- Расписание ----------
 async def schedule_add(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not await is_admin(update):
         return
@@ -869,7 +1099,6 @@ async def schedule_del(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 
 
 async def schedule_tick(context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Каждую минуту проверяем расписания и отправляем нужное."""
     now = datetime.now(timezone.utc)
     today = now.strftime("%Y-%m-%d")
     hhmm = now.strftime("%H:%M")
@@ -916,7 +1145,6 @@ async def business_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     parts = text.split()
     command = parts[0] if parts else ""
 
-    # --- Команды владельца ---
     if from_owner:
         if command in {".mute", "/mute"}:
             seconds = parse_duration(parts[1]) if len(parts) > 1 else None
@@ -978,7 +1206,6 @@ async def business_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -
                 pass
             return
 
-        # --- Автоответы ---
         if command in {".autoreply", "/autoreply"}:
             raw = (msg.text or "").strip()[len(parts[0]):].strip()
             sub = parts[1].lower() if len(parts) > 1 else ""
@@ -1019,10 +1246,8 @@ async def business_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -
                     pass
                 return
 
-            # Добавление: .autoreply триггер = ответ
             if "=" in raw:
                 left, right = raw.split("=", 1)
-                # left = ".autoreply триггер"
                 left_parts = left.strip().split(maxsplit=1)
                 if len(left_parts) < 2:
                     try:
@@ -1063,7 +1288,6 @@ async def business_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -
                 pass
             return
 
-    # --- Проверка мута ---
     if key in muted_business and not from_owner:
         until = muted_business[key]
         if until and until <= datetime.now(timezone.utc):
@@ -1081,7 +1305,6 @@ async def business_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -
                 logging.exception("Не удалось удалить business-сообщение")
             return
 
-    # --- Автоответы (если не в муте и пишет не владелец) ---
     if not from_owner and text:
         for a in autoreplies.get(connection_id, []):
             if a["trigger"] in text:
@@ -1118,13 +1341,12 @@ async def auto_unmute(context: ContextTypes.DEFAULT_TYPE) -> None:
         save_state()
 
 
-# ---------- Кнопки модерации ----------
 async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     q = update.callback_query
     data = q.data or ""
 
-    # Меню
-    if data.startswith("menu:"):
+    # Меню и команды — обрабатываются здесь
+    if data.startswith("menu:") or data.startswith("cmd:"):
         await menu_callback(update, context)
         return
 
@@ -1160,7 +1382,6 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -
             await q.edit_message_text(f"Ошибка: {e}")
 
 
-# ---------- Обычные сообщения ----------
 async def normal_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     msg = update.message or update.edited_message
     if not msg:
