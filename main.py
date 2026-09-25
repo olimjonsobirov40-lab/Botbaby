@@ -663,7 +663,7 @@ async def group_mute(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         stats["mutes"] += 1
         save_state()
 
-        text = f"Замучен {target.full_name} {duration_text}."
+        text = f"🔇 {target.full_name} замучен на {duration_text}"
         if reason:
             text += f"\nПричина: {reason}"
         kb = InlineKeyboardMarkup([[
@@ -696,7 +696,9 @@ async def group_unmute(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         )
         muted_groups.pop((update.effective_chat.id, target.id), None)
         save_state()
-        await msg.reply_text(f"Размучен {target.full_name}.")
+        await msg.reply_text(
+            f"🔊 Мут снят с {target.full_name}.\n"
+            f"⚠️ Пожалуйста, больше не нарушай правила чата!")
     except Exception as e:
         await msg.reply_text(f"Ошибка: {e}")
 
@@ -716,7 +718,7 @@ async def group_ban(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         )
         stats["bans"] += 1
         save_state()
-        await msg.reply_text(f"Забанен {target.full_name}.")
+        await msg.reply_text(f"🔨 {target.full_name} забанен.")
         await log_action(context,
             f"Бан: {target.full_name} в {update.effective_chat.title}")
     except Exception as e:
@@ -739,7 +741,7 @@ async def group_kick(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
             chat_id=update.effective_chat.id, user_id=target.id)
         stats["kicks"] += 1
         save_state()
-        await msg.reply_text(f"Кикнут {target.full_name}.")
+        await msg.reply_text(f"👢 {target.full_name} кикнут.")
     except Exception as e:
         await msg.reply_text(f"Ошибка: {e}")
 
@@ -760,7 +762,7 @@ async def group_unban(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     try:
         await context.bot.unban_chat_member(
             chat_id=update.effective_chat.id, user_id=target_id)
-        await msg.reply_text(f"Пользователь {target_id} разбанен.")
+        await msg.reply_text(f"♻️ Пользователь {target_id} разбанен.")
     except Exception as e:
         await msg.reply_text(f"Ошибка: {e}")
 
@@ -780,7 +782,7 @@ async def group_warn(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     stats["warns"] += 1
     count = warns[key]
     save_state()
-    text = f"{target.full_name} получил предупреждение ({count}/3)."
+    text = f"⚠️ {target.full_name} получил предупреждение ({count}/3)."
     if reason:
         text += f"\nПричина: {reason}"
     if count >= 3:
@@ -792,7 +794,7 @@ async def group_warn(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
             muted_groups[(update.effective_chat.id, target.id)] = until
             warns[key] = 0
             save_state()
-            text += "\nАвтомут на 1 час за 3 предупреждения."
+            text += "\n🔇 Автомут на 1 час за 3 предупреждения."
         except Exception:
             pass
     await msg.reply_text(text)
@@ -808,7 +810,7 @@ async def group_unwarn(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     target = msg.reply_to_message.from_user
     warns.pop((update.effective_chat.id, target.id), None)
     save_state()
-    await msg.reply_text(f"Предупреждения {target.full_name} сброшены.")
+    await msg.reply_text(f"🧹 Предупреждения {target.full_name} сброшены.")
 
 
 async def group_warns(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -818,16 +820,16 @@ async def group_warns(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         return
     target = msg.reply_to_message.from_user
     count = warns.get((update.effective_chat.id, target.id), 0)
-    await msg.reply_text(f"У {target.full_name}: {count}/3 предупреждений.")
+    await msg.reply_text(f"📋 У {target.full_name}: {count}/3 предупреждений.")
 
 
 async def mutelist(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     chat_id = update.effective_chat.id
     items = [(uid, until) for (cid, uid), until in muted_groups.items() if cid == chat_id]
     if not items:
-        await update.message.reply_text("Список мута пуст.")
+        await update.message.reply_text("📜 Список мута пуст.")
         return
-    lines = ["*Замученные:*"]
+    lines = ["*📜 Замученные:*"]
     for uid, until in items:
         try:
             m = await update.effective_chat.get_member(uid)
@@ -856,7 +858,9 @@ async def unmuteall(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         except Exception:
             pass
     save_state()
-    await update.message.reply_text(f"Размучено: {count}.")
+    await update.message.reply_text(
+        f"🔊 Снят мут со всех: {count}.\n"
+        f"⚠️ Пожалуйста, больше не нарушайте правила чата!")
 
 
 async def stats_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -881,7 +885,7 @@ async def addfilter(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     word = context.args[0].lower()
     filter_words.add(word)
     save_state()
-    await update.message.reply_text(f"Слово «{word}» добавлено в стоп-слова.")
+    await update.message.reply_text(f"🚫 Слово «{word}» добавлено в стоп-слова.")
 
 
 async def delfilter(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -892,7 +896,7 @@ async def delfilter(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     word = context.args[0].lower()
     filter_words.discard(word)
     save_state()
-    await update.message.reply_text(f"Слово «{word}» удалено.")
+    await update.message.reply_text(f"✅ Слово «{word}» удалено.")
 
 
 async def filters_list(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -909,7 +913,7 @@ async def welcome_toggle(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     arg = (context.args[0] if context.args else "").lower()
     if arg == "on":
         welcome_chats.add(chat_id)
-        await update.message.reply_text("Приветствие включено.")
+        await update.message.reply_text("👋 Приветствие включено.")
     elif arg == "off":
         welcome_chats.discard(chat_id)
         await update.message.reply_text("Приветствие выключено.")
@@ -939,7 +943,7 @@ async def antiflood_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         save_state()
         d = ANTIFLOOD_DEFAULT
         await update.message.reply_text(
-            f"Анти-флуд включён.\n"
+            f"🌊 Анти-флуд включён.\n"
             f"Лимит: {d['limit']} сообщ. / {d['window']} сек, "
             f"мут на {format_duration(d['mute_seconds'])}")
         return
@@ -987,7 +991,7 @@ async def antiflood_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     }
     save_state()
     await update.message.reply_text(
-        f"Анти-флуд настроен:\n"
+        f"🌊 Анти-флуд настроен:\n"
         f"\u2022 {limit} сообщ. за {window} сек.\n"
         f"\u2022 Мут на: {format_duration(mute_seconds)}")
 
@@ -1001,7 +1005,7 @@ async def setrules(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     text = " ".join(context.args)
     rules_text[update.effective_chat.id] = text
     save_state()
-    await update.message.reply_text("Правила сохранены. Проверить: /rules")
+    await update.message.reply_text("📜 Правила сохранены. Проверить: /rules")
 
 
 async def rules_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -1009,7 +1013,7 @@ async def rules_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not text:
         await update.message.reply_text("Правила не заданы. /setrules текст")
         return
-    await update.message.reply_text(f"*Правила чата:*\n\n{text}", parse_mode="Markdown")
+    await update.message.reply_text(f"*📖 Правила чата:*\n\n{text}", parse_mode="Markdown")
 
 
 async def schedule_add(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -1036,7 +1040,7 @@ async def schedule_add(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     })
     save_state()
     await msg.reply_text(
-        f"Запланировано на {hh_i:02d}:{mm_i:02d} ежедневно.\n"
+        f"⏰ Запланировано на {hh_i:02d}:{mm_i:02d} ежедневно.\n"
         f"Текст: {text}")
 
 
@@ -1046,7 +1050,7 @@ async def schedule_list(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     if not lst:
         await update.message.reply_text("Расписаний нет.")
         return
-    lines = ["*Расписания:*"]
+    lines = ["*⏰ Расписания:*"]
     for i, s in enumerate(lst, 1):
         lines.append(f"{i}. {s['time']} \u2014 {s['text']}")
     await update.message.reply_text("\n".join(lines), parse_mode="Markdown")
@@ -1067,7 +1071,7 @@ async def schedule_del(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         return
     removed = lst.pop(idx)
     save_state()
-    await update.message.reply_text(f"Удалено: {removed['time']} \u2014 {removed['text']}")
+    await update.message.reply_text(f"🗑 Удалено: {removed['time']} \u2014 {removed['text']}")
 
 
 async def schedule_tick(context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -1117,7 +1121,7 @@ async def business_antiflood_cmd(update: Update, context: ContextTypes.DEFAULT_T
         d = ANTIFLOOD_BUSINESS_DEFAULT
         await context.bot.send_message(
             chat_id=chat_id,
-            text=f"Анти-флуд включён.\n"
+            text=f"🌊 Анти-флуд включён.\n"
                  f"Лимит: {d['limit']} сообщ. / {d['window']} сек, "
                  f"мут на {format_duration(d['mute_seconds'])}",
             business_connection_id=connection_id)
@@ -1181,7 +1185,7 @@ async def business_antiflood_cmd(update: Update, context: ContextTypes.DEFAULT_T
     save_state()
     await context.bot.send_message(
         chat_id=chat_id,
-        text=f"Анти-флуд настроен:\n"
+        text=f"🌊 Анти-флуд настроен:\n"
              f"\u2022 {limit} сообщ. за {window} сек.\n"
              f"\u2022 Мут на: {format_duration(mute_seconds)}",
         business_connection_id=connection_id)
@@ -1226,7 +1230,7 @@ async def business_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -
             try:
                 await context.bot.send_message(
                     chat_id=chat_id,
-                    text=f"Мут на {duration_text}. Сообщения удаляются.",
+                    text=f"🔇 Мут на {duration_text}. Сообщения удаляются.",
                     business_connection_id=connection_id)
                 await context.bot.delete_business_messages(
                     business_connection_id=connection_id,
@@ -1240,7 +1244,9 @@ async def business_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -
             save_state()
             try:
                 await context.bot.send_message(
-                    chat_id=chat_id, text="Мут снят.",
+                    chat_id=chat_id,
+                    text="🔊 Мут снят.\n"
+                         "⚠️ Пожалуйста, больше не нарушай правила!",
                     business_connection_id=connection_id)
                 await context.bot.delete_business_messages(
                     business_connection_id=connection_id,
@@ -1444,7 +1450,9 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -
                 chat_id=chat_id, user_id=user_id, permissions=full_permissions())
             muted_groups.pop((chat_id, user_id), None)
             save_state()
-            await q.edit_message_text("Размучен.")
+            await q.edit_message_text(
+                "🔊 Мут снят.\n"
+                "⚠️ Пожалуйста, больше не нарушай правила чата!")
         except Exception as e:
             await q.edit_message_text(f"Ошибка: {e}")
     elif action == "ban":
@@ -1452,7 +1460,7 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -
             await context.bot.ban_chat_member(chat_id=chat_id, user_id=user_id)
             stats["bans"] += 1
             save_state()
-            await q.edit_message_text("Забанен.")
+            await q.edit_message_text("🔨 Забанен.")
         except Exception as e:
             await q.edit_message_text(f"Ошибка: {e}")
 
@@ -1465,8 +1473,8 @@ async def normal_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     if msg.new_chat_members and msg.chat.id in welcome_chats:
         for u in msg.new_chat_members:
             await msg.reply_text(
-                f"Добро пожаловать, {u.full_name}!\n"
-                f"Ознакомься с правилами чата.")
+                f"👋 Добро пожаловать, {u.full_name}!\n"
+                f"Пожалуйста, ознакомься с правилами чата.")
         return
 
     if not msg.text:
