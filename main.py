@@ -40,7 +40,6 @@ welcome_chats: set[int] = set()
 antiflood_settings: dict[int, dict] = {}
 ANTIFLOOD_DEFAULT = {"limit": 5, "window": 10, "mute_seconds": 3600}
 
-# Business antiflood: connection_id -> {"limit", "window", "mute_seconds"}
 antiflood_business: dict[str, dict] = {}
 ANTIFLOOD_BUSINESS_DEFAULT = {"limit": 5, "window": 10, "mute_seconds": 600}
 
@@ -345,8 +344,8 @@ MENU_HELP = (
     "3. Для мута в личке \u2014 подключи через Telegram Business.\n\n"
     "*Примеры:*\n"
     "\u2022 `/mute 30m` (ответом) \u2014 мут на 30 минут\n"
-    "\u2022 `/antiflood 20 15 5m` \u2014 20 сообщ. за 15 сек, мут 5 мин\n"
-    "\u2022 `.mute 5m` \u2014 в личке удалять сообщения 5 минут\n"
+    "\u2022 `/antiflood 20 15 5m` \u2014 20 сообщ. за 15 сек, мут на 5 мин\n"
+    "\u2022 `.mute 5m` \u2014 в личке мут на 5 минут\n"
     "\u2022 `.autoreply привет = Привет!` \u2014 автоответ"
 )
 
@@ -354,13 +353,13 @@ MENU_BUSINESS = (
     "*Telegram Business*\n\n"
     "Подключи в Настройки \u2192 Telegram Business \u2192 Чат-боты.\n\n"
     "Команды пиши в личке с другом:\n"
-    "\u2022 `.mute 5m` \u2014 удалять сообщения 5 минут\n"
+    "\u2022 `.mute 5m` \u2014 мут на 5 минут\n"
     "\u2022 `.unmute` \u2014 снять\n"
     "\u2022 `.businesslist` \u2014 список чатов с мутом\n"
     "\u2022 `.autoreply привет = Привет! Я занят.`\n"
-    "\u2022 `.antiflood on` \u2014 авто-удаление при флуде\n"
+    "\u2022 `.antiflood on` \u2014 авто-мут при флуде\n"
     "\u2022 `.antiflood 20 15 5m` \u2014 при 20 сообщ. за 15 сек, "
-    "удалять 5 мин"
+    "мут на 5 мин"
 )
 
 
@@ -426,11 +425,11 @@ COMMAND_DETAILS = {
         "*🌊 /antiflood*\n\n"
         "*Авто-мут за флуд.*\n\n"
         "*Настройка:*\n"
-        "\u2022 `/antiflood on` \u2014 вкл (5 сообщ. / 10 сек, мут 1 ч)\n"
+        "\u2022 `/antiflood on` \u2014 вкл (5 сообщ. / 10 сек, мут на 1 ч)\n"
         "\u2022 `/antiflood off` \u2014 выкл\n"
         "\u2022 `/antiflood show` \u2014 показать\n"
-        "\u2022 `/antiflood 20 15 5m` \u2014 20 сообщ. за 15 сек, мут 5 мин\n"
-        "\u2022 `/antiflood 10 30 2h` \u2014 10 за 30 сек, мут 2 ч\n\n"
+        "\u2022 `/antiflood 20 15 5m` \u2014 20 сообщ. за 15 сек, мут на 5 мин\n"
+        "\u2022 `/antiflood 10 30 2h` \u2014 10 за 30 сек, мут на 2 ч\n\n"
         "*Формат:* `<лимит> <окно_сек> <длительность>`"
     ),
     "welcome": (
@@ -483,7 +482,8 @@ COMMAND_DETAILS = {
     ),
     "bmute": (
         "*🔇 .mute*\n\n"
-        "*Что делает:* удалять все новые сообщения собеседника.\n\n"
+        "*Что делает:* ставит мут \u2014 все новые сообщения собеседника "
+        "удаляются.\n\n"
         "*Варианты:*\n"
         "\u2022 `.mute` \u2014 навсегда\n"
         "\u2022 `.mute 30` \u2014 30 минут\n"
@@ -516,14 +516,15 @@ COMMAND_DETAILS = {
         "*🌊 .antiflood*\n\n"
         "*Авто-мут за флуд в личке.*\n\n"
         "*Настройка:*\n"
-        "\u2022 `.antiflood on` \u2014 вкл (5 сообщ. / 10 сек, удалять 10 мин)\n"
+        "\u2022 `.antiflood on` \u2014 вкл (5 сообщ. / 10 сек, мут на 10 мин)\n"
         "\u2022 `.antiflood off` \u2014 выкл\n"
         "\u2022 `.antiflood show` \u2014 показать настройки\n"
         "\u2022 `.antiflood 20 15 5m` \u2014 20 сообщ. за 15 сек, "
-        "удалять 5 минут\n\n"
+        "мут на 5 минут\n\n"
         "*Формат:* `<лимит> <окно_сек> <длительность>`\n\n"
-        "*Как работает:* если друг превышает лимит \u2014 все его "
-        "последующие сообщения автоматически удаляются указанное время."
+        "*Как работает:* если друг превышает лимит \u2014 бот "
+        "автоматически ставит ему мут на указанное время, "
+        "и все его сообщения удаляются."
     ),
 }
 
@@ -926,9 +927,9 @@ async def antiflood_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     if not args:
         await update.message.reply_text(
             "Использование:\n"
-            "/antiflood on \u2014 вкл (5 сообщ./10 сек, мут 1 ч)\n"
+            "/antiflood on \u2014 вкл (5 сообщ./10 сек, мут на 1 ч)\n"
             "/antiflood off \u2014 выкл\n"
-            "/antiflood 20 15 5m \u2014 20 сообщ. за 15 сек, мут 5 мин\n"
+            "/antiflood 20 15 5m \u2014 20 сообщ. за 15 сек, мут на 5 мин\n"
             "/antiflood show \u2014 показать")
         return
 
@@ -939,8 +940,8 @@ async def antiflood_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         d = ANTIFLOOD_DEFAULT
         await update.message.reply_text(
             f"Анти-флуд включён.\n"
-            f"Лимит: {d['limit']} сообщ. / {d['window']} сек, мут "
-            f"{format_duration(d['mute_seconds'])}")
+            f"Лимит: {d['limit']} сообщ. / {d['window']} сек, "
+            f"мут на {format_duration(d['mute_seconds'])}")
         return
 
     if sub == "off":
@@ -958,7 +959,7 @@ async def antiflood_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             f"Анти-флуд:\n"
             f"\u2022 Лимит: {s['limit']} сообщ.\n"
             f"\u2022 Окно: {s['window']} сек.\n"
-            f"\u2022 Мут: {format_duration(s['mute_seconds'])}")
+            f"\u2022 Мут на: {format_duration(s['mute_seconds'])}")
         return
 
     if len(args) < 3:
@@ -988,7 +989,7 @@ async def antiflood_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     await update.message.reply_text(
         f"Анти-флуд настроен:\n"
         f"\u2022 {limit} сообщ. за {window} сек.\n"
-        f"\u2022 Мут: {format_duration(mute_seconds)}")
+        f"\u2022 Мут на: {format_duration(mute_seconds)}")
 
 
 async def setrules(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -1094,17 +1095,17 @@ async def business_antiflood_cmd(update: Update, context: ContextTypes.DEFAULT_T
     """Обработка .antiflood в бизнес-чате."""
     msg = update.business_message
     raw = (msg.text or "").strip()
-    args = raw.split()[1:]  # после ".antiflood"
+    args = raw.split()[1:]
 
     if not args:
         await context.bot.send_message(
             chat_id=chat_id,
             text="Использование:\n"
-                 ".antiflood on \u2014 вкл (5 сообщ./10 сек, удалять 10 мин)\n"
+                 ".antiflood on \u2014 вкл (5 сообщ./10 сек, мут на 10 мин)\n"
                  ".antiflood off \u2014 выкл\n"
                  ".antiflood show \u2014 показать\n"
                  ".antiflood 20 15 5m \u2014 20 сообщ. за 15 сек, "
-                 "удалять 5 мин",
+                 "мут на 5 мин",
             business_connection_id=connection_id)
         return
 
@@ -1118,7 +1119,7 @@ async def business_antiflood_cmd(update: Update, context: ContextTypes.DEFAULT_T
             chat_id=chat_id,
             text=f"Анти-флуд включён.\n"
                  f"Лимит: {d['limit']} сообщ. / {d['window']} сек, "
-                 f"удалять {format_duration(d['mute_seconds'])}",
+                 f"мут на {format_duration(d['mute_seconds'])}",
             business_connection_id=connection_id)
         return
 
@@ -1142,7 +1143,7 @@ async def business_antiflood_cmd(update: Update, context: ContextTypes.DEFAULT_T
             text=f"Анти-флуд:\n"
                  f"\u2022 Лимит: {s['limit']} сообщ.\n"
                  f"\u2022 Окно: {s['window']} сек.\n"
-                 f"\u2022 Удалять: {format_duration(s['mute_seconds'])}",
+                 f"\u2022 Мут на: {format_duration(s['mute_seconds'])}",
             business_connection_id=connection_id)
         return
 
@@ -1182,7 +1183,7 @@ async def business_antiflood_cmd(update: Update, context: ContextTypes.DEFAULT_T
         chat_id=chat_id,
         text=f"Анти-флуд настроен:\n"
              f"\u2022 {limit} сообщ. за {window} сек.\n"
-             f"\u2022 Удалять: {format_duration(mute_seconds)}",
+             f"\u2022 Мут на: {format_duration(mute_seconds)}",
         business_connection_id=connection_id)
 
 
@@ -1225,7 +1226,7 @@ async def business_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -
             try:
                 await context.bot.send_message(
                     chat_id=chat_id,
-                    text=f"Мут {duration_text}. Сообщения удаляются.",
+                    text=f"Мут на {duration_text}. Сообщения удаляются.",
                     business_connection_id=connection_id)
                 await context.bot.delete_business_messages(
                     business_connection_id=connection_id,
@@ -1360,22 +1361,20 @@ async def business_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         dq.append(now)
         recent = [t for t in dq if (now - t).total_seconds() <= settings["window"]]
         if len(recent) >= settings["limit"]:
-            # Автомут (удаление сообщений) на указанное время
             until = now + timedelta(seconds=settings["mute_seconds"])
             muted_business[key] = until
             stats["antiflood_triggers"] += 1
             save_state()
             dq.clear()
-            # Сообщить владельцу
             try:
                 await context.bot.send_message(
                     chat_id=chat_id,
-                    text=f"🌊 Анти-флуд сработал: собеседник замучен на "
-                         f"{format_duration(settings['mute_seconds'])}.",
+                    text=f"🔇 Собеседнику автоматически выдан мут на "
+                         f"{format_duration(settings['mute_seconds'])}\n"
+                         f"Причина: спам в чат",
                     business_connection_id=connection_id)
             except Exception:
                 pass
-            # Удалить триггерное сообщение
             try:
                 await context.bot.delete_business_messages(
                     business_connection_id=connection_id,
@@ -1502,8 +1501,9 @@ async def normal_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
                     stats["antiflood_triggers"] += 1
                     save_state()
                     await msg.reply_text(
-                        f"Замучен за флуд {msg.from_user.full_name} на "
-                        f"{format_duration(settings['mute_seconds'])}.")
+                        f"🔇 {msg.from_user.full_name} автоматически выдан мут на "
+                        f"{format_duration(settings['mute_seconds'])}\n"
+                        f"Причина: спам в чат")
                     dq.clear()
                     return
                 except Exception:
@@ -1561,4 +1561,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    main() 
