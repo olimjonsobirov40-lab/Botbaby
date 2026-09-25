@@ -59,7 +59,6 @@ stats: dict[str, int] = {
 flood_tracker: dict[tuple[int, int], deque] = defaultdict(lambda: deque(maxlen=50))
 flood_tracker_business: dict[tuple[str, int], deque] = defaultdict(lambda: deque(maxlen=50))
 
-# Защита от частого запуска авто-размута
 _last_auto_unmute_ts = 0.0
 
 
@@ -268,15 +267,114 @@ async def owner_id(context: ContextTypes.DEFAULT_TYPE, connection_id: str) -> in
     return conn.user.id
 
 
+# ---------- Планирование снятия мута ----------
+def schedule_group_unmute(context: ContextTypes.DEFAULT_TYPE,
+                          chat_id: int, user_id: int,
+                          when: datetime) -> None:
+    """Планирует точное снятие мута в группе."""
+    if not context.job_queue:
+        logging.error("JobQueue недоступен — не могу запланировать снятие мута")
+        return
+    name = f"unmute_g_{chat_id}_{user_id}"
+    # Убираем старую задачу, если есть
+    for j in context.job_queue.get_jobs_by_name(name):
+        j.schedule_removal()
+    context.job_queue.run_once(
+        scheduled_group_unmute,
+        when=when,
+        data={"chat_id": chat_id, "user_id": user_id},
+        name=name,
+    )
+    logging.info("Запланировано снятие мута в группе %s для %s в %s",
+                 chat_id, user_id, when.isoformat())
+
+
+def schedule_business_unmute(context: ContextTypes.DEFAULT_TYPE,
+                             connection_id: str, chat_id: int,
+                             when: datetime) -> None:
+    """Планирует точное снятие мута в business-чате."""
+    if not context.job_queue:
+        logging.error("JobQueue недоступен — не могу запланировать снятие мута")
+        return
+    name = f"unmute_b_{connection_id}_{chat_id}"
+    for j in context.job_queue.get_jobs_by_name(name):
+        j.schedule_removal()
+    context.job_queue.run_once(
+        scheduled_business_unmute,
+        when=when,
+        data={"connection_id": connection_id, "chat_id": chat_id},
+        name=name,
+    )
+    logging.info("Запланировано снятие мута в business %s чат %s в %s",
+                 connection_id, chat_id, when.isoformat())
+
+
+async def scheduled_group_unmute(context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Срабатывает точно в момент окончания мута в группе."""
+    data = context.job.data
+    cid = data["chat_id"]
+    uid = data["user_id"]
+
+    if (cid, uid) not in muted_groups:
+        logging.info("Мут уже снят вручную: chat=%s user=%s", cid, uid)
+        return
+
+    logging.info("Плановое снятие мута в группе: chat=%s user=%s", cid, uid)
+    try:
+        await context.bot.restrict_chat_member(
+            chat_id=cid, user_id=uid, permissions=full_permissions())
+    except Exception as e:
+        logging.warning("Не удалось снять мут через API: %s", e)
+
+    muted_groups.pop((cid, uid), None)
+    save_state()
+
+    try:
+        await context.bot.send_message(
+            chat_id=cid,
+            text="🔊 Время мута истекло, мут снят автоматически.\n"
+                 "⚠️ Пожалуйста, больше не нарушай правила чата!")
+        logging.info("Уведомление о размуте отправлено в %s", cid)
+    except Exception as e:
+        logging.exception("Не удалось отправить уведомление в %s: %s", cid, e)
+
+
+async def scheduled_business_unmute(context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Срабатывает точно в момент окончания мута в business-чате."""
+    data = context.job.data
+    connection_id = data["connection_id"]
+    chat_id = data["chat_id"]
+    key = (connection_id, chat_id)
+
+    if key not in muted_business:
+        logging.info("Business-мут уже снят: conn=%s chat=%s",
+                     connection_id, chat_id)
+        return
+
+    logging.info("Плановое снятие business-мута: conn=%s chat=%s",
+                 connection_id, chat_id)
+    muted_business.pop(key, None)
+    save_state()
+
+    try:
+        await context.bot.send_message(
+            chat_id=chat_id,
+            text="🔊 Время мута истекло, мут снят автоматически.\n"
+                 "⚠️ Пожалуйста, больше не нарушай правила!",
+            business_connection_id=connection_id)
+        logging.info("Уведомление о размуте в business отправлено: %s", chat_id)
+    except Exception as e:
+        logging.exception("Не удалось отправить business-уведомление: %s", e)
+
+
 async def auto_unmute(context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Снимает истёкшие муты и уведомляет чат."""
+    """Страховка: снимает просроченные муты, если плановая задача не сработала."""
     now = datetime.now(timezone.utc)
     changed = False
 
-    # --- Группы ---
     for (cid, uid), until in list(muted_groups.items()):
         if until and until <= now:
-            logging.info("Авто-размут группы: chat=%s user=%s", cid, uid)
+            logging.info("Страховочный авто-размут группы: chat=%s user=%s", cid, uid)
             try:
                 await context.bot.restrict_chat_member(
                     chat_id=cid, user_id=uid, permissions=full_permissions())
@@ -289,14 +387,12 @@ async def auto_unmute(context: ContextTypes.DEFAULT_TYPE) -> None:
                     chat_id=cid,
                     text="🔊 Время мута истекло, мут снят автоматически.\n"
                          "⚠️ Пожалуйста, больше не нарушай правила чата!")
-                logging.info("Уведомление о размуте отправлено в %s", cid)
             except Exception as e:
                 logging.exception("Не удалось отправить уведомление: %s", e)
 
-    # --- Business ---
     for (connection_id, chat_id), until in list(muted_business.items()):
         if until and until <= now:
-            logging.info("Авто-размут business: conn=%s chat=%s",
+            logging.info("Страховочный авто-размут business: conn=%s chat=%s",
                          connection_id, chat_id)
             del muted_business[(connection_id, chat_id)]
             changed = True
@@ -306,8 +402,6 @@ async def auto_unmute(context: ContextTypes.DEFAULT_TYPE) -> None:
                     text="🔊 Время мута истекло, мут снят автоматически.\n"
                          "⚠️ Пожалуйста, больше не нарушай правила!",
                     business_connection_id=connection_id)
-                logging.info("Уведомление о размуте отправлено в business %s",
-                             chat_id)
             except Exception as e:
                 logging.exception("Не удалось отправить business-уведомление: %s", e)
 
@@ -316,7 +410,6 @@ async def auto_unmute(context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def maybe_auto_unmute(context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Страховка: запускает auto_unmute не чаще, чем раз в 30 секунд."""
     global _last_auto_unmute_ts
     now_ts = time.time()
     if now_ts - _last_auto_unmute_ts < 30:
@@ -401,28 +494,23 @@ MENU_COMMANDS_HEADER = (
 
 MENU_HELP = (
     "*Как пользоваться:*\n\n"
-    "1. Добавь меня в группу и сделай админом с правами "
-    "\u00abБлокировать участников\u00bb и \u00abУдалять сообщения\u00bb.\n\n"
-    "2. Отключи Privacy Mode в @BotFather.\n\n"
+    "1. Добавь меня в группу и сделай админом.\n"
+    "2. Отключи Privacy Mode в @BotFather.\n"
     "3. Для мута в личке \u2014 подключи через Telegram Business.\n\n"
     "*Примеры:*\n"
-    "\u2022 `/mute 30m` (ответом) \u2014 мут на 30 минут\n"
+    "\u2022 `/mute 30m` \u2014 мут на 30 минут\n"
     "\u2022 `/antiflood 20 15 5m` \u2014 20 сообщ. за 15 сек, мут на 5 мин\n"
-    "\u2022 `.mute 5m` \u2014 в личке мут на 5 минут\n"
-    "\u2022 `.autoreply привет = Привет!` \u2014 автоответ"
+    "\u2022 `.mute 5m` \u2014 в личке мут на 5 минут"
 )
 
 MENU_BUSINESS = (
     "*Telegram Business*\n\n"
     "Подключи в Настройки \u2192 Telegram Business \u2192 Чат-боты.\n\n"
-    "Команды пиши в личке с другом:\n"
+    "Команды в личке с другом:\n"
     "\u2022 `.mute 5m` \u2014 мут на 5 минут\n"
     "\u2022 `.unmute` \u2014 снять\n"
-    "\u2022 `.businesslist` \u2014 список чатов с мутом\n"
-    "\u2022 `.autoreply привет = Привет! Я занят.`\n"
-    "\u2022 `.antiflood on` \u2014 авто-мут при флуде\n"
-    "\u2022 `.antiflood 20 15 5m` \u2014 при 20 сообщ. за 15 сек, "
-    "мут на 5 мин"
+    "\u2022 `.autoreply привет = Привет!` \u2014 автоответ\n"
+    "\u2022 `.antiflood on` \u2014 авто-мут при флуде"
 )
 
 
@@ -434,160 +522,68 @@ COMMAND_DETAILS = {
         "*Длительность:*\n"
         "\u2022 `/mute` \u2014 навсегда\n"
         "\u2022 `/mute 30` \u2014 30 минут\n"
-        "\u2022 `/mute 30s` \u2014 30 секунд\n"
-        "\u2022 `/mute 10m` \u2014 10 минут\n"
+        "\u2022 `/mute 5m` \u2014 5 минут\n"
         "\u2022 `/mute 2h` \u2014 2 часа\n"
         "\u2022 `/mute 1d` \u2014 1 день\n"
         "\u2022 `/mute 30m спам` \u2014 с причиной\n\n"
-        "*Единицы:* `s`, `m`, `h`, `d`.\n"
-        "Без буквы \u2014 минуты."
+        "*Единицы:* `s`, `m`, `h`, `d`."
     ),
     "unmute": (
         "*🔊 /unmute*\n\n"
         "Снимает мут. Ответь на сообщение пользователя и напиши `/unmute`."
     ),
-    "ban": (
-        "*🔨 /ban*\n\n"
-        "Навсегда банит \u2014 пользователь не вернётся по ссылке.\n"
-        "Ответь на сообщение и напиши `/ban`."
-    ),
-    "kick": (
-        "*👢 /kick*\n\n"
-        "Удаляет из чата, но пользователь может вернуться.\n"
-        "Ответь на сообщение и напиши `/kick`."
-    ),
-    "unban": (
-        "*♻️ /unban*\n\n"
-        "Снимает бан.\n"
-        "\u2022 Ответом: `/unban`\n"
-        "\u2022 По ID: `/unban 123456789`"
-    ),
+    "ban": "*🔨 /ban*\n\nНавсегда банит. Ответь на сообщение и напиши `/ban`.",
+    "kick": "*👢 /kick*\n\nКикает. Ответь на сообщение и напиши `/kick`.",
+    "unban": "*♻️ /unban*\n\nСнимает бан. Ответом или по ID.",
     "warn": (
         "*⚠️ /warn*\n\n"
-        "Выдаёт предупреждение. *3 предупреждения* = автомут на 1 час.\n\n"
-        "Ответь на сообщение: `/warn причина`\n"
-        "Пример: `/warn оффтоп`"
+        "3 предупреждения = автомут на 1 час.\n"
+        "Ответь: `/warn причина`"
     ),
-    "warns": (
-        "*📋 /warns*\n\n"
-        "Показывает предупреждения. Ответь на сообщение и напиши `/warns`."
-    ),
-    "unwarn": (
-        "*🧹 /unwarn*\n\n"
-        "Сбрасывает предупреждения. Ответь на сообщение и напиши `/unwarn`."
-    ),
-    "mutelist": (
-        "*📜 /mutelist*\n\n"
-        "Список всех замученных в чате и оставшееся время."
-    ),
-    "unmuteall": (
-        "*🔓 /unmuteall*\n\n"
-        "Снимает мут со всех в чате. Только для админов."
-    ),
+    "warns": "*📋 /warns*\n\nПоказывает предупреждения (ответом).",
+    "unwarn": "*🧹 /unwarn*\n\nСбрасывает предупреждения (ответом).",
+    "mutelist": "*📜 /mutelist*\n\nСписок замученных в чате.",
+    "unmuteall": "*🔓 /unmuteall*\n\nСнять мут со всех.",
     "antiflood": (
         "*🌊 /antiflood*\n\n"
-        "*Авто-мут за флуд.*\n\n"
-        "*Настройка:*\n"
-        "\u2022 `/antiflood on` \u2014 вкл (5 сообщ. / 10 сек, мут на 1 ч)\n"
+        "*Формат:* `<лимит> <окно_сек> <длительность>`\n\n"
+        "\u2022 `/antiflood on` \u2014 вкл\n"
         "\u2022 `/antiflood off` \u2014 выкл\n"
         "\u2022 `/antiflood show` \u2014 показать\n"
-        "\u2022 `/antiflood 20 15 5m` \u2014 20 сообщ. за 15 сек, мут на 5 мин\n"
-        "\u2022 `/antiflood 10 30 2h` \u2014 10 за 30 сек, мут на 2 ч\n\n"
-        "*Формат:* `<лимит> <окно_сек> <длительность>`"
+        "\u2022 `/antiflood 20 15 5m` \u2014 20 сообщ. за 15 сек, мут на 5 мин"
     ),
-    "welcome": (
-        "*👋 /welcome*\n\n"
-        "Приветствие новых участников.\n"
-        "`/welcome on` / `/welcome off`"
-    ),
-    "addfilter": (
-        "*🚫 /addfilter*\n\n"
-        "Добавить слово в стоп-лист. Бот будет удалять сообщения с ним.\n"
-        "Пример: `/addfilter мат`"
-    ),
-    "delfilter": (
-        "*✅ /delfilter*\n\n"
-        "Удалить слово из стоп-листа.\n"
-        "`/delfilter мат`"
-    ),
-    "setrules": (
-        "*📜 /setrules*\n\n"
-        "Задать правила чата.\n"
-        "`/setrules 1. Будь вежлив. 2. Без мата.`"
-    ),
-    "rules": (
-        "*📖 /rules*\n\n"
-        "Показать правила чата."
-    ),
+    "welcome": "*👋 /welcome*\n\nПриветствие. `/welcome on` / `off`",
+    "addfilter": "*🚫 /addfilter*\n\nДобавить стоп-слово.",
+    "delfilter": "*✅ /delfilter*\n\nУдалить стоп-слово.",
+    "setrules": "*📜 /setrules*\n\nЗадать правила чата.",
+    "rules": "*📖 /rules*\n\nПоказать правила.",
     "schedule": (
         "*⏰ /schedule*\n\n"
-        "Отложенное сообщение (каждый день в указанное время).\n\n"
         "`/schedule 09:00 Доброе утро!`\n"
-        "`/schedule 18:00 Не забудьте про правила`\n\n"
-        "Управление:\n"
-        "\u2022 `/listschedules` \u2014 показать\n"
-        "\u2022 `/delschedule 1` \u2014 удалить №1\n\n"
-        "\u26A0\uFE0F Время в UTC. Для Ташкента (UTC+5) вычитай 5 ч."
+        "Управление: `/listschedules`, `/delschedule N`"
     ),
-    "delschedule": (
-        "*🗑 /delschedule*\n\n"
-        "Удалить расписание по номеру.\n"
-        "`/delschedule 2`"
-    ),
-    "stats": (
-        "*📊 /stats*\n\n"
-        "Статистика бота: мутов, банов, киков, варнов, удалённых."
-    ),
-    "business": (
-        "*💼 Business-команды*\n\n"
-        "Только в личке с другом (после подключения через Telegram Business).\n\n"
-        "За подробностями \u2192 разд. «Для личных чатов»."
-    ),
+    "delschedule": "*🗑 /delschedule*\n\nУдалить расписание.",
+    "stats": "*📊 /stats*\n\nСтатистика бота.",
+    "business": "*💼 Business*\n\nКоманды для личных чатов.",
     "bmute": (
         "*🔇 .mute*\n\n"
-        "*Что делает:* ставит мут \u2014 все новые сообщения собеседника "
-        "удаляются.\n\n"
-        "*Варианты:*\n"
+        "Удалять сообщения собеседника.\n\n"
         "\u2022 `.mute` \u2014 навсегда\n"
-        "\u2022 `.mute 30` \u2014 30 минут\n"
         "\u2022 `.mute 5m` \u2014 5 минут\n"
-        "\u2022 `.mute 2h` \u2014 2 часа\n"
-        "\u2022 `.mute 1d` \u2014 1 день\n\n"
-        "*Единицы:* `s`, `m`, `h`, `d`.\n"
-        "Без буквы \u2014 минуты.\n\n"
-        "*Важно:* это не запрет писать, а удаление сообщений. "
-        "Telegram не даёт ботам ограничивать людей в личке."
+        "\u2022 `.mute 2h` \u2014 2 часа"
     ),
-    "bunmute": (
-        "*🔊 .unmute*\n\n"
-        "Снимает мут в личке. Сообщения собеседника больше не удаляются."
-    ),
-    "blist": (
-        "*📜 .businesslist*\n\n"
-        "Показывает чаты, где включён мут."
-    ),
+    "bunmute": "*🔊 .unmute*\n\nСнять мут в личке.",
+    "blist": "*📜 .businesslist*\n\nСписок чатов с мутом.",
     "bautoreply": (
         "*💬 .autoreply*\n\n"
-        "Автоответ на сообщения друга.\n\n"
-        "*Примеры:*\n"
-        "\u2022 `.autoreply привет = Привет! Я занят.` \u2014 добавить\n"
-        "\u2022 `.autoreply list` \u2014 все автоответы\n"
-        "\u2022 `.autoreply del привет` \u2014 удалить\n\n"
-        "Если друг напишет слово «привет» \u2014 бот автоматически ответит."
+        "`.autoreply привет = Привет!`\n"
+        "`.autoreply list`\n"
+        "`.autoreply del привет`"
     ),
     "bantiflood": (
         "*🌊 .antiflood*\n\n"
-        "*Авто-мут за флуд в личке.*\n\n"
-        "*Настройка:*\n"
-        "\u2022 `.antiflood on` \u2014 вкл (5 сообщ. / 10 сек, мут на 10 мин)\n"
-        "\u2022 `.antiflood off` \u2014 выкл\n"
-        "\u2022 `.antiflood show` \u2014 показать настройки\n"
-        "\u2022 `.antiflood 20 15 5m` \u2014 20 сообщ. за 15 сек, "
-        "мут на 5 минут\n\n"
-        "*Формат:* `<лимит> <окно_сек> <длительность>`\n\n"
-        "*Как работает:* если друг превышает лимит \u2014 бот "
-        "автоматически ставит ему мут на указанное время, "
-        "и все его сообщения удаляются."
+        "`.antiflood on` \u2014 вкл\n"
+        "`.antiflood 20 15 5m` \u2014 20 сообщ. за 15 сек, мут на 5 мин"
     ),
 }
 
@@ -597,8 +593,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
     await update.message.reply_text(
         MENU_GREETING, parse_mode="Markdown",
-        reply_markup=main_menu_keyboard(),
-    )
+        reply_markup=main_menu_keyboard())
 
 
 async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -611,27 +606,23 @@ async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             MENU_GREETING, parse_mode="Markdown",
             reply_markup=main_menu_keyboard())
         return
-
     if data == "menu:commands":
         await q.edit_message_text(
             MENU_COMMANDS_HEADER, parse_mode="Markdown",
             reply_markup=commands_category_keyboard())
         return
-
     if data == "menu:cmd_group":
         await q.edit_message_text(
             "*👥 Команды для групп*\n\nНажми на команду:",
             parse_mode="Markdown",
             reply_markup=group_commands_keyboard())
         return
-
     if data == "menu:cmd_business":
         await q.edit_message_text(
-            "*💬 Команды для личных чатов (Business)*\n\nНажми на команду:",
+            "*💬 Команды для личных чатов*\n\nНажми на команду:",
             parse_mode="Markdown",
             reply_markup=business_commands_keyboard())
         return
-
     if data.startswith("cmd:"):
         key = data.split(":", 1)[1]
         text = COMMAND_DETAILS.get(key, "Информация недоступна.")
@@ -645,23 +636,20 @@ async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         except Exception:
             await q.edit_message_text(text, reply_markup=back)
         return
-
     if data == "menu:rules":
         chat_id = q.message.chat.id
         text = rules_text.get(chat_id)
         if not text:
-            text = "Правила не заданы. Админ может задать: `/setrules текст`"
+            text = "Правила не заданы. `/setrules текст`"
         else:
             text = f"*Правила чата*\n\n{text}"
         await q.edit_message_text(
             text, parse_mode="Markdown", reply_markup=main_menu_keyboard())
         return
-
     if data == "menu:help":
         await q.edit_message_text(
             MENU_HELP, parse_mode="Markdown", reply_markup=main_menu_keyboard())
         return
-
     if data == "menu:stats":
         text = (
             "*📊 Статистика:*\n"
@@ -671,12 +659,11 @@ async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             f"\u2022 Варнов: {stats['warns']}\n"
             f"\u2022 Удалено (группы): {stats['deleted']}\n"
             f"\u2022 Удалено (business): {stats['business_deleted']}\n"
-            f"\u2022 Сработал анти-флуд: {stats['antiflood_triggers']}"
+            f"\u2022 Анти-флуд: {stats['antiflood_triggers']}"
         )
         await q.edit_message_text(
             text, parse_mode="Markdown", reply_markup=main_menu_keyboard())
         return
-
     if data == "menu:business":
         await q.edit_message_text(
             MENU_BUSINESS, parse_mode="Markdown",
@@ -716,6 +703,11 @@ async def group_mute(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         muted_groups[(update.effective_chat.id, target.id)] = until_date
         stats["mutes"] += 1
         save_state()
+
+        # Планируем точное снятие мута
+        if until_date:
+            schedule_group_unmute(context, update.effective_chat.id,
+                                  target.id, until_date)
 
         text = f"🔇 {target.full_name} замучен на {duration_text}"
         if reason:
@@ -771,8 +763,6 @@ async def group_ban(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         stats["bans"] += 1
         save_state()
         await msg.reply_text(f"🔨 {target.full_name} забанен.")
-        await log_action(context,
-            f"Бан: {target.full_name} в {update.effective_chat.title}")
     except Exception as e:
         await msg.reply_text(f"Ошибка: {e}")
 
@@ -846,6 +836,8 @@ async def group_warn(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
             muted_groups[(update.effective_chat.id, target.id)] = until
             warns[key] = 0
             save_state()
+            schedule_group_unmute(context, update.effective_chat.id,
+                                  target.id, until)
             text += "\n🔇 Автомут на 1 час за 3 предупреждения."
         except Exception:
             pass
@@ -937,7 +929,7 @@ async def addfilter(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     word = context.args[0].lower()
     filter_words.add(word)
     save_state()
-    await update.message.reply_text(f"🚫 Слово «{word}» добавлено в стоп-слова.")
+    await update.message.reply_text(f"🚫 Слово «{word}» добавлено.")
 
 
 async def delfilter(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -1020,7 +1012,7 @@ async def antiflood_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
 
     if len(args) < 3:
         await update.message.reply_text(
-            "Нужно три значения: лимит, окно в сек., длительность.\n"
+            "Нужно три значения: лимит, окно, длительность.\n"
             "Пример: /antiflood 20 15 5m")
         return
 
@@ -1057,7 +1049,7 @@ async def setrules(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     text = " ".join(context.args)
     rules_text[update.effective_chat.id] = text
     save_state()
-    await update.message.reply_text("📜 Правила сохранены. Проверить: /rules")
+    await update.message.reply_text("📜 Правила сохранены.")
 
 
 async def rules_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -1065,7 +1057,7 @@ async def rules_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not text:
         await update.message.reply_text("Правила не заданы. /setrules текст")
         return
-    await update.message.reply_text(f"*📖 Правила чата:*\n\n{text}", parse_mode="Markdown")
+    await update.message.reply_text(f"*📖 Правила:*\n\n{text}", parse_mode="Markdown")
 
 
 async def schedule_add(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -1082,7 +1074,7 @@ async def schedule_add(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         if not (0 <= hh_i < 24 and 0 <= mm_i < 60):
             raise ValueError
     except Exception:
-        await msg.reply_text("Время в формате HH:MM, например 09:00")
+        await msg.reply_text("Время в формате HH:MM")
         return
     text = " ".join(args[1:])
     chat_id = update.effective_chat.id
@@ -1092,8 +1084,7 @@ async def schedule_add(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     })
     save_state()
     await msg.reply_text(
-        f"⏰ Запланировано на {hh_i:02d}:{mm_i:02d} ежедневно.\n"
-        f"Текст: {text}")
+        f"⏰ Запланировано на {hh_i:02d}:{mm_i:02d}.\nТекст: {text}")
 
 
 async def schedule_list(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -1123,7 +1114,7 @@ async def schedule_del(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         return
     removed = lst.pop(idx)
     save_state()
-    await update.message.reply_text(f"🗑 Удалено: {removed['time']} \u2014 {removed['text']}")
+    await update.message.reply_text(f"🗑 Удалено: {removed['time']}")
 
 
 async def schedule_tick(context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -1156,11 +1147,10 @@ async def business_antiflood_cmd(update: Update, context: ContextTypes.DEFAULT_T
         await context.bot.send_message(
             chat_id=chat_id,
             text="Использование:\n"
-                 ".antiflood on \u2014 вкл (5 сообщ./10 сек, мут на 10 мин)\n"
+                 ".antiflood on \u2014 вкл\n"
                  ".antiflood off \u2014 выкл\n"
                  ".antiflood show \u2014 показать\n"
-                 ".antiflood 20 15 5m \u2014 20 сообщ. за 15 сек, "
-                 "мут на 5 мин",
+                 ".antiflood 20 15 5m \u2014 20 сообщ. за 15 сек, мут на 5 мин",
             business_connection_id=connection_id)
         return
 
@@ -1243,7 +1233,6 @@ async def business_antiflood_cmd(update: Update, context: ContextTypes.DEFAULT_T
 
 
 async def business_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    # Страховка: проверяем истёкшие муты на каждом обновлении
     await maybe_auto_unmute(context)
 
     conn = update.business_connection
@@ -1281,6 +1270,8 @@ async def business_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -
             muted_business[key] = until
             save_state()
             duration_text = format_duration(seconds) if seconds else "навсегда"
+            if until:
+                schedule_business_unmute(context, connection_id, chat_id, until)
             try:
                 await context.bot.send_message(
                     chat_id=chat_id,
@@ -1395,7 +1386,6 @@ async def business_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -
                 pass
             return
 
-    # --- Проверка мута ---
     if key in muted_business and not from_owner:
         until = muted_business[key]
         if until and until <= datetime.now(timezone.utc):
@@ -1412,7 +1402,6 @@ async def business_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -
                 logging.exception("Удаление business-сообщения")
             return
 
-    # --- Анти-флуд в business (работает всегда, не отключается) ---
     if not from_owner and connection_id in antiflood_business:
         settings = antiflood_business[connection_id]
         fkey = (connection_id, chat_id)
@@ -1421,13 +1410,13 @@ async def business_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         dq.append(now)
         recent = [t for t in dq if (now - t).total_seconds() <= settings["window"]]
         if len(recent) >= settings["limit"]:
-            # Сразу очищаем счётчик, чтобы настройки не сбрасывались
             dq.clear()
             until = now + timedelta(seconds=settings["mute_seconds"])
             muted_business[key] = until
             stats["antiflood_triggers"] += 1
             save_state()
-            # Настройки antiflood остаются включёнными!
+            # Планируем точное снятие
+            schedule_business_unmute(context, connection_id, chat_id, until)
             try:
                 await context.bot.send_message(
                     chat_id=chat_id,
@@ -1447,7 +1436,6 @@ async def business_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -
                 pass
             return
 
-    # --- Автоответы ---
     if not from_owner and text:
         for a in autoreplies.get(connection_id, []):
             if a["trigger"] in text:
@@ -1501,7 +1489,6 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -
 
 
 async def normal_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    # Страховка: проверяем истёкшие муты на каждом обновлении
     await maybe_auto_unmute(context)
 
     msg = update.message or update.edited_message
@@ -1529,7 +1516,6 @@ async def normal_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
                 pass
             return
 
-    # --- Анти-флуд в группе (работает всегда, не отключается) ---
     if msg.chat.type in ("group", "supergroup") and msg.chat.id in antiflood_settings:
         if msg.from_user and not await is_admin(update):
             settings = antiflood_settings[msg.chat.id]
@@ -1539,7 +1525,6 @@ async def normal_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             dq.append(now)
             recent = [t for t in dq if (now - t).total_seconds() <= settings["window"]]
             if len(recent) >= settings["limit"]:
-                # Сразу очищаем счётчик
                 dq.clear()
                 try:
                     until = now + timedelta(seconds=settings["mute_seconds"])
@@ -1549,7 +1534,9 @@ async def normal_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
                     muted_groups[(msg.chat.id, msg.from_user.id)] = until
                     stats["antiflood_triggers"] += 1
                     save_state()
-                    # Настройки antiflood остаются!
+                    # Планируем точное снятие
+                    schedule_group_unmute(context, msg.chat.id,
+                                          msg.from_user.id, until)
                     await msg.reply_text(
                         f"🔇 {msg.from_user.full_name} автоматически выдан мут на "
                         f"{format_duration(settings['mute_seconds'])}\n"
@@ -1600,7 +1587,7 @@ def main() -> None:
         app.job_queue.run_repeating(schedule_tick, interval=60, first=20)
         logging.info("JobQueue работает: авто-размут каждые 60 сек.")
     else:
-        logging.error("JobQueue НЕТ! Установи python-telegram-bot[job-queue].")
+        logging.error("JobQueue НЕТ!")
 
     print("Бот запущен...")
     app.run_polling(
