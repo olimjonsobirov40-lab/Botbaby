@@ -6,7 +6,7 @@ import asyncio
 from pathlib import Path
 
 from flask import Flask
-from telegram import Update
+from telegram import Update, ChatPermissions
 from telegram.ext import Application, CommandHandler, ContextTypes, TypeHandler
 
 # --- ФИКС для Python 3.14 ---
@@ -77,9 +77,12 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
     await update.message.reply_text(
         "Привет! Я бот.\n\n"
-        "Обычные чаты:\n"
+        "Обычные чаты (группа или личка с ботом):\n"
         "/spam <кол-во> <текст> — отправить текст несколько раз\n"
         "Пример: /spam 5 привет\n\n"
+        "Группы (бот должен быть админом):\n"
+        "/mute (ответом) — замутить\n"
+        "/unmute (ответом) — снять мут\n\n"
         "Telegram Business (диалог с собеседником):\n"
         ".spam <кол-во> <текст> — спам от твоего имени\n"
         ".mute — удалять новые сообщения собеседника\n"
@@ -137,7 +140,7 @@ async def spam(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     logging.info("Спам: %s раз, текст=%r", count, text)
 
 
-# --- Команда /mute (обычные группы) ---
+# --- Команда /mute (группы) ---
 async def mute(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not update.message or not update.message.reply_to_message:
         await update.message.reply_text("❌ Ответь на сообщение того, кого хочешь замутить.")
@@ -167,7 +170,6 @@ async def mute(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     except Exception:
         pass
 
-    from telegram import ChatPermissions
     permissions = ChatPermissions(
         can_send_messages=False, can_send_audios=False, can_send_documents=False,
         can_send_photos=False, can_send_videos=False, can_send_video_notes=False,
@@ -184,7 +186,7 @@ async def mute(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await update.message.reply_text(f"⚠️ Ошибка: {e}")
 
 
-# --- Команда /unmute (обычные группы) ---
+# --- Команда /unmute (группы) ---
 async def unmute(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not update.message or not update.message.reply_to_message:
         await update.message.reply_text("❌ Ответь на сообщение того, кого хочешь размутить.")
@@ -205,7 +207,6 @@ async def unmute(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not target:
         return
 
-    from telegram import ChatPermissions
     permissions = ChatPermissions(
         can_send_messages=True, can_send_audios=True, can_send_documents=True,
         can_send_photos=True, can_send_videos=True, can_send_video_notes=True,
@@ -269,8 +270,9 @@ async def business_spam(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         await asyncio.sleep(0.3)
 
 
-# --- Обработка Business-обновлений (мут) ---
-async def on_business_update(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+# --- Обработка ВСЕХ обновлений ---
+async def on_update(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    # --- 1. Business connection ---
     connection = update.business_connection
     if connection is not None:
         if connection.is_enabled:
@@ -282,53 +284,77 @@ async def on_business_update(update: Update, context: ContextTypes.DEFAULT_TYPE)
         save_state()
         return
 
+    # --- 2. Business message ---
     msg = update.business_message or update.edited_business_message
-    if msg is None or msg.from_user is None or not msg.business_connection_id:
-        return
+    if msg is not None and msg.business_connection_id:
+        connection_id = msg.business_connection_id
+        me = await owner_id(context, connection_id)
+        if me is None:
+            return
 
-    connection_id = msg.business_connection_id
-    me = await owner_id(context, connection_id)
-    if me is None:
-        return
+        key = (connection_id, msg.chat.id)
+        text = (msg.text or "").strip().lower()
+        from_owner = msg.from_user.id == me
 
-    key = (connection_id, msg.chat.id)
-    text = (msg.text or "").strip().lower()
-    from_owner = msg.from_user.id == me
+        if from_owner and text.startswith(".spam"):
+            await business_spam(update, context)
+            return
 
-    # .spam
-    if from_owner and text.startswith(".spam"):
-        await business_spam(update, context)
-        return
+        if from_owner and text in MUTE_ON | MUTE_OFF:
+            if text in MUTE_ON:
+                muted.add(key)
+                logging.info("Мут включён: chat=%s", msg.chat.id)
+            else:
+                muted.discard(key)
+                logging.info("Мут снят: chat=%s", msg.chat.id)
+            save_state()
+            try:
+                await context.bot.delete_business_messages(
+                    business_connection_id=connection_id,
+                    message_ids=[msg.message_id],
+                )
+            except Exception:
+                logging.exception("Не удалось удалить команду")
+            return
 
-    # .mute / .unmute
-    if from_owner and text in MUTE_ON | MUTE_OFF:
-        if text in MUTE_ON:
-            muted.add(key)
-            logging.info("Мут включён: chat=%s", msg.chat.id)
-        else:
-            muted.discard(key)
-            logging.info("Мут снят: chat=%s", msg.chat.id)
-        save_state()
+        if key not in muted or from_owner:
+            return
+
         try:
             await context.bot.delete_business_messages(
                 business_connection_id=connection_id,
                 message_ids=[msg.message_id],
             )
+            logging.info("Удалено %s в чате %s", msg.message_id, msg.chat.id)
         except Exception:
-            logging.exception("Не удалось удалить команду")
+            logging.exception("Не удалось удалить сообщение %s", msg.message_id)
         return
 
-    if key not in muted or from_owner:
+    # --- 3. Обычное сообщение (команды) ---
+    message = update.message or update.edited_message
+    if message is None or not message.text:
         return
 
-    try:
-        await context.bot.delete_business_messages(
-            business_connection_id=connection_id,
-            message_ids=[msg.message_id],
-        )
-        logging.info("Удалено %s в чате %s", msg.message_id, msg.chat.id)
-    except Exception:
-        logging.exception("Не удалось удалить сообщение %s", msg.message_id)
+    text = message.text.strip()
+    if not text.startswith("/"):
+        return
+
+    # Извлекаем команду (без @username)
+    parts = text.split()
+    command = parts[0].split("@")[0].lower()
+
+    if command == "/start":
+        await start(update, context)
+    elif command == "/spam":
+        # Симулируем context.args для spam
+        context.args = parts[1:]
+        await spam(update, context)
+    elif command == "/mute":
+        context.args = parts[1:]
+        await mute(update, context)
+    elif command == "/unmute":
+        context.args = parts[1:]
+        await unmute(update, context)
 
 
 def main() -> None:
@@ -340,19 +366,14 @@ def main() -> None:
 
     app = Application.builder().token(TOKEN).build()
 
-    # --- СНАЧАЛА обычные команды (группа 0) ---
-    app.add_handler(CommandHandler("start", start))
-    app.add_handler(CommandHandler("spam", spam))
-    app.add_handler(CommandHandler("mute", mute))
-    app.add_handler(CommandHandler("unmute", unmute))
-
-    # --- ПОТОМ Business-обработчик (группа 1) ---
-    app.add_handler(TypeHandler(Update, on_business_update), group=1)
+    # Один обработчик на всё
+    app.add_handler(TypeHandler(Update, on_update))
 
     print("Бот запущен...")
     app.run_polling(
         allowed_updates=[
             "message",
+            "edited_message",
             "business_connection",
             "business_message",
             "edited_business_message",
