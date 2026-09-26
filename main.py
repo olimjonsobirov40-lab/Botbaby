@@ -26,6 +26,7 @@ logging.basicConfig(
 )
 logging.getLogger("httpx").setLevel(logging.WARNING)
 logging.getLogger("telegram.ext.Application").setLevel(logging.WARNING)
+logging.getLogger("apscheduler").setLevel(logging.WARNING)
 
 TOKEN = os.environ.get("BOT_TOKEN")
 WEBHOOK_URL = os.environ.get("WEBHOOK_URL")
@@ -33,6 +34,9 @@ LOG_CHANNEL = os.environ.get("LOG_CHANNEL_ID")
 STATE_FILE = Path(__file__).with_name("state.json")
 
 SPAM_LIMIT = 50
+
+# Ссылка на фото для инструкции Business
+HOWTO_BUSINESS_PHOTO_URL = "https://i.postimg.cc/502yX07Z/IMG-20260926-142218-709.jpg"
 
 # ---------- Глобальное состояние ----------
 owners: dict[str, int] = {}
@@ -576,44 +580,43 @@ HOWTO_GROUP = (
 
 HOWTO_BUSINESS = (
     "💼 *Подключение через Telegram Business*\n\n"
-    "⚠️ *Требуется Telegram Premium.*\n\n"
     "━━━━━━━━━━━━━━━━━\n"
-    "*Шаг 1.* Открой Настройки\n"
+    "*Шаг 1.* Открой свой Профиль\n"
     "━━━━━━━━━━━━━━━━━\n"
-    "В главном меню Telegram нажми на три полоски "
-    "сверху слева (или смахни вправо).\n\n"
+    "Нажми на своё фото в левом верхнем углу "
+    "главного меню Telegram.\n\n"
     "━━━━━━━━━━━━━━━━━\n"
-    "*Шаг 2.* Telegram Business\n"
+    "*Шаг 2.* Нажми «Изменить»\n"
     "━━━━━━━━━━━━━━━━━\n"
-    "В настройках найди раздел *Telegram Business* "
-    "и открой его.\n\n"
+    "В профиле нажми *Изменить* (или карандаш "
+    "рядом с именем).\n\n"
+    "🔗 *Или нажми «Подключить» внизу — я сразу "
+    "открою нужный раздел.*\n\n"
     "━━━━━━━━━━━━━━━━━\n"
-    "*Шаг 3.* Чат-боты\n"
+    "*Шаг 3.* Авторизация чатов\n"
     "━━━━━━━━━━━━━━━━━\n"
-    "В разделе Business выбери *Чат-боты*.\n\n"
+    "В меню «Изменить» найди раздел "
+    "*Авторизация чатов* и открой его.\n\n"
     "━━━━━━━━━━━━━━━━━\n"
-    "*Шаг 4.* Добавь бота\n"
+    "*Шаг 4.* Напиши юзернейм бота\n"
     "━━━━━━━━━━━━━━━━━\n"
-    "Нажми *Добавить бота* → введи юзернейм бота.\n\n"
+    "Нажми *Добавить бота* → введи юзернейм "
+    "моего бота.\n\n"
     "━━━━━━━━━━━━━━━━━\n"
-    "*Шаг 5.* Дай права\n"
+    "*Шаг 5.* Добавь\n"
+    "━━━━━━━━━━━━━━━━━\n"
+    "Нажми *Добавить* и подтверди.\n\n"
+    "━━━━━━━━━━━━━━━━━\n"
+    "*Шаг 6.* Дай право\n"
     "━━━━━━━━━━━━━━━━━\n"
     "Обязательно включи:\n"
     "✅ *Удалять полученные сообщения*\n"
-    "✅ *Отправлять сообщения*\n"
-    "(без этих прав мут не работает)\n\n"
+    "✅ *Отправлять сообщения*\n\n"
     "━━━━━━━━━━━━━━━━━\n"
-    "*Шаг 6.* Выбери чаты\n"
+    "*Шаг 7.* Выбери чаты\n"
     "━━━━━━━━━━━━━━━━━\n"
-    "В *All 1-to-1 Chats* отметь, "
-    "к каким личным чатам у меня доступ.\n\n"
-    "━━━━━━━━━━━━━━━━━\n"
-    "*Шаг 7.* Управляй\n"
-    "━━━━━━━━━━━━━━━━━\n"
-    "Вернись в чат со мной → *🎛 Управление* → "
-    "выбери чат с другом.\n\n"
-    "Оттуда можно выдавать мут, спам, автоответы.\n\n"
-    "✅ *Готово!*"
+    "Отметь, к каким личным чатам у меня доступ.\n\n"
+    "✅ *Готово!* Напиши мне в личку."
 )
 
 
@@ -632,23 +635,53 @@ async def howto_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             [InlineKeyboardButton("⬅️ Назад", callback_data="howto:start")],
             [InlineKeyboardButton("🏠 В главное меню", callback_data="menu:main")],
         ])
-    elif action == "business":
-        text = HOWTO_BUSINESS
-        back_kb = InlineKeyboardMarkup([
-            [InlineKeyboardButton(
-                "⚙️ Открыть Настройки Telegram",
-                url="tg://settings")],
-            [InlineKeyboardButton("⬅️ Назад", callback_data="howto:start")],
-            [InlineKeyboardButton("🏠 В главное меню", callback_data="menu:main")],
-        ])
-    else:
-        text = HOWTO_START
-        back_kb = InlineKeyboardMarkup([
-            [InlineKeyboardButton("👥 В группу", callback_data="howto:group")],
-            [InlineKeyboardButton("💼 В Business", callback_data="howto:business")],
-            [InlineKeyboardButton("🏠 В главное меню", callback_data="menu:main")],
-        ])
+        try:
+            await q.edit_message_text(text, parse_mode="Markdown", reply_markup=back_kb)
+        except Exception:
+            await q.edit_message_text(text, reply_markup=back_kb)
+        return
 
+    if action == "business":
+        # Удаляем текстовое меню
+        try:
+            await q.message.delete()
+        except Exception:
+            pass
+
+        kb = InlineKeyboardMarkup([
+            [InlineKeyboardButton(
+                "🔗 Подключить",
+                url="tg://settings/edit")],
+            [InlineKeyboardButton(
+                "⬅️ Назад",
+                callback_data="howto:start")],
+        ])
+        try:
+            await context.bot.send_photo(
+                chat_id=q.message.chat.id,
+                photo=HOWTO_BUSINESS_PHOTO_URL,
+                caption=HOWTO_BUSINESS,
+                parse_mode="Markdown",
+                reply_markup=kb,
+            )
+        except Exception as e:
+            logging.exception("Не удалось отправить фото: %s", e)
+            # Если фото не загрузилось — отправим только текст
+            await context.bot.send_message(
+                chat_id=q.message.chat.id,
+                text=HOWTO_BUSINESS,
+                parse_mode="Markdown",
+                reply_markup=kb,
+            )
+        return
+
+    # action == "start"
+    text = HOWTO_START
+    back_kb = InlineKeyboardMarkup([
+        [InlineKeyboardButton("👥 В группу", callback_data="howto:group")],
+        [InlineKeyboardButton("💼 В Business", callback_data="howto:business")],
+        [InlineKeyboardButton("🏠 В главное меню", callback_data="menu:main")],
+    ])
     try:
         await q.edit_message_text(text, parse_mode="Markdown", reply_markup=back_kb)
     except Exception:
