@@ -578,32 +578,40 @@ HOWTO_BUSINESS = (
     "💼 *Подключение через Telegram Business*\n\n"
     "⚠️ *Требуется Telegram Premium.*\n\n"
     "━━━━━━━━━━━━━━━━━\n"
-    "*Шаг 1.* Включи Telegram Business\n"
+    "*Шаг 1.* Открой Настройки\n"
     "━━━━━━━━━━━━━━━━━\n"
-    "*Настройки* → *Telegram Business* → "
-    "активируй (если ещё не включён)\n\n"
+    "В главном меню Telegram нажми на три полоски "
+    "сверху слева (или смахни вправо).\n\n"
     "━━━━━━━━━━━━━━━━━\n"
-    "*Шаг 2.* Подключи бота\n"
+    "*Шаг 2.* Telegram Business\n"
     "━━━━━━━━━━━━━━━━━\n"
-    "*Настройки* → *Telegram Business* → "
-    "*Чат-боты* → *Добавить бота* → "
-    "введи юзернейм\n\n"
+    "В настройках найди раздел *Telegram Business* "
+    "и открой его.\n\n"
     "━━━━━━━━━━━━━━━━━\n"
-    "*Шаг 3.* Дай право\n"
+    "*Шаг 3.* Чат-боты\n"
+    "━━━━━━━━━━━━━━━━━\n"
+    "В разделе Business выбери *Чат-боты*.\n\n"
+    "━━━━━━━━━━━━━━━━━\n"
+    "*Шаг 4.* Добавь бота\n"
+    "━━━━━━━━━━━━━━━━━\n"
+    "Нажми *Добавить бота* → введи юзернейм бота.\n\n"
+    "━━━━━━━━━━━━━━━━━\n"
+    "*Шаг 5.* Дай права\n"
     "━━━━━━━━━━━━━━━━━\n"
     "Обязательно включи:\n"
     "✅ *Удалять полученные сообщения*\n"
-    "(без этого мут не работает)\n\n"
+    "✅ *Отправлять сообщения*\n"
+    "(без этих прав мут не работает)\n\n"
     "━━━━━━━━━━━━━━━━━\n"
-    "*Шаг 4.* Выбери чаты\n"
+    "*Шаг 6.* Выбери чаты\n"
     "━━━━━━━━━━━━━━━━━\n"
     "В *All 1-to-1 Chats* отметь, "
-    "к каким чатам у меня доступ\n\n"
+    "к каким личным чатам у меня доступ.\n\n"
     "━━━━━━━━━━━━━━━━━\n"
-    "*Шаг 5.* Управляй\n"
+    "*Шаг 7.* Управляй\n"
     "━━━━━━━━━━━━━━━━━\n"
-    "Вернись в чат со мной → нажми "
-    "*🎛 Управление* → выбери чат с другом.\n\n"
+    "Вернись в чат со мной → *🎛 Управление* → "
+    "выбери чат с другом.\n\n"
     "Оттуда можно выдавать мут, спам, автоответы.\n\n"
     "✅ *Готово!*"
 )
@@ -618,12 +626,18 @@ async def howto_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     if action == "group":
         text = HOWTO_GROUP
         back_kb = InlineKeyboardMarkup([
+            [InlineKeyboardButton(
+                "📱 Открыть @BotFather",
+                url="https://t.me/BotFather")],
             [InlineKeyboardButton("⬅️ Назад", callback_data="howto:start")],
             [InlineKeyboardButton("🏠 В главное меню", callback_data="menu:main")],
         ])
     elif action == "business":
         text = HOWTO_BUSINESS
         back_kb = InlineKeyboardMarkup([
+            [InlineKeyboardButton(
+                "⚙️ Открыть Настройки Telegram",
+                url="tg://settings")],
             [InlineKeyboardButton("⬅️ Назад", callback_data="howto:start")],
             [InlineKeyboardButton("🏠 В главное меню", callback_data="menu:main")],
         ])
