@@ -12,7 +12,7 @@ from telegram import (
 )
 from telegram.ext import (
     Application, CommandHandler, ContextTypes, TypeHandler,
-    CallbackQueryHandler,
+    CallbackQueryHandler, ChatMemberHandler,
 )
 
 try:
@@ -32,6 +32,8 @@ WEBHOOK_URL = os.environ.get("WEBHOOK_URL")
 LOG_CHANNEL = os.environ.get("LOG_CHANNEL_ID")
 STATE_FILE = Path(__file__).with_name("state.json")
 
+SPAM_LIMIT = 50  # максимум сообщений за раз
+
 # ---------- Глобальное состояние ----------
 owners: dict[str, int] = {}
 muted_business: dict[tuple[str, int], datetime | None] = {}
@@ -41,6 +43,7 @@ filter_words: set[str] = set()
 welcome_chats: set[int] = set()
 welcome_texts: dict[int, str] = {}
 known_users: dict[int, dict[str, int]] = {}
+member_cache: dict[tuple[int, int], str] = {}
 
 antiflood_settings: dict[int, dict] = {}
 ANTIFLOOD_DEFAULT = {"limit": 5, "window": 10, "mute_seconds": 3600}
@@ -242,16 +245,31 @@ async def log_action(context: ContextTypes.DEFAULT_TYPE, text: str) -> None:
         logging.exception("Не удалось отправить в лог-канал")
 
 
-async def is_admin(update: Update, user_id: int | None = None) -> bool:
+async def get_member_status(chat_id: int, user_id: int,
+                            context: ContextTypes.DEFAULT_TYPE) -> str:
+    cached = member_cache.get((chat_id, user_id))
+    if cached is not None:
+        return cached
+    try:
+        m = await context.bot.get_chat_member(chat_id=chat_id, user_id=user_id)
+        member_cache[(chat_id, user_id)] = m.status
+        return m.status
+    except Exception as e:
+        logging.warning("Не удалось получить статус %s в %s: %s", user_id, chat_id, e)
+        return "unknown"
+
+
+async def is_admin(update: Update, context: ContextTypes.DEFAULT_TYPE,
+                   user_id: int | None = None) -> bool:
     chat = update.effective_chat
     uid = user_id or (update.effective_user.id if update.effective_user else None)
-    if not uid or chat.type == "private":
+    if not uid or chat.type not in ("group", "supergroup"):
         return False
-    try:
-        m = await chat.get_member(uid)
-        return m.status in ("administrator", "creator")
-    except Exception:
-        return False
+    status = await get_member_status(chat.id, uid, context)
+    is_adm = status in ("administrator", "creator")
+    if not is_adm:
+        logging.info("Отказ: user=%s статус=%s в чате %s", uid, status, chat.id)
+    return is_adm
 
 
 def resolve_target(chat_id: int, target: str) -> int | None:
@@ -312,19 +330,15 @@ async def scheduled_group_unmute(context: ContextTypes.DEFAULT_TYPE) -> None:
     data = context.job.data
     cid = data["chat_id"]
     uid = data["user_id"]
-
     if (cid, uid) not in muted_groups:
         return
-
     try:
         await context.bot.restrict_chat_member(
             chat_id=cid, user_id=uid, permissions=full_permissions())
     except Exception as e:
         logging.warning("Не удалось снять мут: %s", e)
-
     muted_groups.pop((cid, uid), None)
     save_state()
-
     try:
         await context.bot.send_message(
             chat_id=cid,
@@ -339,13 +353,10 @@ async def scheduled_business_unmute(context: ContextTypes.DEFAULT_TYPE) -> None:
     connection_id = data["connection_id"]
     chat_id = data["chat_id"]
     key = (connection_id, chat_id)
-
     if key not in muted_business:
         return
-
     muted_business.pop(key, None)
     save_state()
-
     try:
         await context.bot.send_message(
             chat_id=chat_id,
@@ -359,7 +370,6 @@ async def scheduled_business_unmute(context: ContextTypes.DEFAULT_TYPE) -> None:
 async def auto_unmute(context: ContextTypes.DEFAULT_TYPE) -> None:
     now = datetime.now(timezone.utc)
     changed = False
-
     for (cid, uid), until in list(muted_groups.items()):
         if until and until <= now:
             try:
@@ -376,7 +386,6 @@ async def auto_unmute(context: ContextTypes.DEFAULT_TYPE) -> None:
                          "⚠️ Пожалуйста, больше не нарушай правила чата!")
             except Exception:
                 pass
-
     for (connection_id, chat_id), until in list(muted_business.items()):
         if until and until <= now:
             del muted_business[(connection_id, chat_id)]
@@ -389,7 +398,6 @@ async def auto_unmute(context: ContextTypes.DEFAULT_TYPE) -> None:
                     business_connection_id=connection_id)
             except Exception:
                 pass
-
     if changed:
         save_state()
 
@@ -404,6 +412,18 @@ async def maybe_auto_unmute(context: ContextTypes.DEFAULT_TYPE) -> None:
         await auto_unmute(context)
     except Exception:
         logging.exception("auto_unmute с ошибкой")
+
+
+async def track_member_status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    cmu = update.chat_member or update.my_chat_member
+    if not cmu:
+        return
+    chat_id = cmu.chat.id
+    user_id = cmu.new_chat_member.user.id
+    new_status = cmu.new_chat_member.status
+    member_cache[(chat_id, user_id)] = new_status
+    logging.info("Статус обновлён: user=%s chat=%s → %s",
+                 user_id, chat_id, new_status)
 
 
 # ==================== МЕНЮ ====================
@@ -461,6 +481,7 @@ def business_commands_keyboard() -> InlineKeyboardMarkup:
         [InlineKeyboardButton("📜 .businesslist", callback_data="cmd:blist")],
         [InlineKeyboardButton("💬 .autoreply", callback_data="cmd:bautoreply"),
          InlineKeyboardButton("🌊 .antiflood", callback_data="cmd:bantiflood")],
+        [InlineKeyboardButton("📨 .spam", callback_data="cmd:spam")],
         [InlineKeyboardButton("⬅️ Назад", callback_data="menu:commands")],
     ])
 
@@ -469,7 +490,7 @@ MENU_GREETING = (
     "\U0001F916 *Привет! Я бот-модератор.*\n\n"
     "Выбери раздел ниже.\n\n"
     "Если ты в группе \u2014 сделай меня админом.\n"
-    "Команды доступны только админам и создателю группы.\n"
+    "Команды доступны только *админам* и *создателю группы*.\n"
     "Если хочешь мут в личке с другом \u2014 подключи через "
     "Настройки \u2192 Telegram Business \u2192 Чат-боты."
 )
@@ -499,7 +520,8 @@ MENU_BUSINESS = (
     "\u2022 `.mute 5m` \u2014 мут на 5 минут\n"
     "\u2022 `.unmute` \u2014 снять\n"
     "\u2022 `.autoreply привет = Привет!` \u2014 автоответ\n"
-    "\u2022 `.antiflood on` \u2014 авто-мут при флуде"
+    "\u2022 `.antiflood on` \u2014 авто-мут при флуде\n"
+    "\u2022 `.spam 50 привет` \u2014 спам от твоего имени"
 )
 
 
@@ -586,6 +608,15 @@ COMMAND_DETAILS = {
         "`.antiflood on` \u2014 вкл\n"
         "`.antiflood 20 15 5m` \u2014 20 сообщ. за 15 сек, мут на 5 мин"
     ),
+    "spam": (
+        "*📨 .spam*\n\n"
+        "*Только для личных чатов (Business).*\n\n"
+        "*Формат:*\n"
+        "`.spam <кол-во> <текст>`\n"
+        "`.spam 50 привет`\n\n"
+        f"*Максимум:* {SPAM_LIMIT} за раз.\n"
+        "Сообщения уходят *от твоего имени* собеседнику."
+    ),
 }
 
 
@@ -601,10 +632,9 @@ async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     q = update.callback_query
     data = q.data or ""
 
-    # --- В группах меню доступно только админам, остальным — молча игнор ---
     if q.message and q.message.chat.type in ("group", "supergroup"):
-        if not await is_admin(update):
-            await q.answer()  # просто гасим "часики", без сообщения
+        if not await is_admin(update, context):
+            await q.answer()
             return
 
     await q.answer()
@@ -634,7 +664,7 @@ async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     if data.startswith("cmd:"):
         key = data.split(":", 1)[1]
         text = COMMAND_DETAILS.get(key, "Информация недоступна.")
-        back_to = "menu:cmd_business" if key.startswith("b") else "menu:cmd_group"
+        back_to = "menu:cmd_business" if key.startswith("b") or key == "spam" else "menu:cmd_group"
         back = InlineKeyboardMarkup([
             [InlineKeyboardButton("⬅️ К списку", callback_data=back_to)],
             [InlineKeyboardButton("🏠 В главное меню", callback_data="menu:main")],
@@ -683,7 +713,7 @@ async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
 
 async def demote(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     msg = update.message
-    if not await is_admin(update):
+    if not await is_admin(update, context):
         return
     args = context.args or []
     target_id = None
@@ -720,6 +750,7 @@ async def demote(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             name = str(target_id)
 
         await msg.reply_text(f"🧹 {name} снят с администраторов.")
+        member_cache[(update.effective_chat.id, target_id)] = "member"
         await log_action(context,
             f"🧹 {name} снят с админов в {update.effective_chat.title} "
             f"админом {msg.from_user.full_name}")
@@ -731,7 +762,7 @@ async def demote(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 async def tmute(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     msg = update.message
-    if not await is_admin(update):
+    if not await is_admin(update, context):
         return
 
     args = context.args or []
@@ -799,7 +830,7 @@ async def tmute(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def setwelcome(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not await is_admin(update):
+    if not await is_admin(update, context):
         return
     if not context.args:
         await update.message.reply_text(
@@ -818,7 +849,7 @@ async def setwelcome(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
 
 
 async def resetwelcome(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not await is_admin(update):
+    if not await is_admin(update, context):
         return
     welcome_texts.pop(update.effective_chat.id, None)
     save_state()
@@ -827,10 +858,10 @@ async def resetwelcome(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 
 async def group_mute(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     msg = update.message
+    if not await is_admin(update, context):
+        return
     if not msg or not msg.reply_to_message:
         await msg.reply_text("Ответь на сообщение того, кого замутить.")
-        return
-    if not await is_admin(update):
         return
     target = msg.reply_to_message.from_user
     try:
@@ -878,10 +909,10 @@ async def group_mute(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
 
 async def group_unmute(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     msg = update.message
+    if not await is_admin(update, context):
+        return
     if not msg or not msg.reply_to_message:
         await msg.reply_text("Ответь на сообщение того, кого размутить.")
-        return
-    if not await is_admin(update):
         return
     target = msg.reply_to_message.from_user
     try:
@@ -899,10 +930,10 @@ async def group_unmute(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 
 async def group_ban(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     msg = update.message
+    if not await is_admin(update, context):
+        return
     if not msg or not msg.reply_to_message:
         await msg.reply_text("Ответь на сообщение того, кого забанить.")
-        return
-    if not await is_admin(update):
         return
     target = msg.reply_to_message.from_user
     try:
@@ -917,10 +948,10 @@ async def group_ban(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 async def group_kick(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     msg = update.message
+    if not await is_admin(update, context):
+        return
     if not msg or not msg.reply_to_message:
         await msg.reply_text("Ответь на сообщение того, кого кикнуть.")
-        return
-    if not await is_admin(update):
         return
     target = msg.reply_to_message.from_user
     try:
@@ -937,7 +968,7 @@ async def group_kick(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
 
 async def group_unban(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     msg = update.message
-    if not await is_admin(update):
+    if not await is_admin(update, context):
         return
     target_id = None
     if msg.reply_to_message and msg.reply_to_message.from_user:
@@ -957,10 +988,10 @@ async def group_unban(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 
 async def group_warn(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     msg = update.message
+    if not await is_admin(update, context):
+        return
     if not msg or not msg.reply_to_message:
         await msg.reply_text("Ответь на сообщение того, кому выдать варн.")
-        return
-    if not await is_admin(update):
         return
     target = msg.reply_to_message.from_user
     reason = " ".join(context.args or [])
@@ -991,10 +1022,10 @@ async def group_warn(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
 
 async def group_unwarn(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     msg = update.message
+    if not await is_admin(update, context):
+        return
     if not msg or not msg.reply_to_message:
         await msg.reply_text("Ответь на сообщение.")
-        return
-    if not await is_admin(update):
         return
     target = msg.reply_to_message.from_user
     warns.pop((update.effective_chat.id, target.id), None)
@@ -1004,10 +1035,10 @@ async def group_unwarn(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 
 async def group_warns(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     msg = update.message
+    if not await is_admin(update, context):
+        return
     if not msg or not msg.reply_to_message:
         await msg.reply_text("Ответь на сообщение.")
-        return
-    if not await is_admin(update):
         return
     target = msg.reply_to_message.from_user
     count = warns.get((update.effective_chat.id, target.id), 0)
@@ -1015,7 +1046,7 @@ async def group_warns(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 
 
 async def mutelist(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not await is_admin(update):
+    if not await is_admin(update, context):
         return
     chat_id = update.effective_chat.id
     items = [(uid, until) for (cid, uid), until in muted_groups.items() if cid == chat_id]
@@ -1035,7 +1066,7 @@ async def mutelist(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def unmuteall(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not await is_admin(update):
+    if not await is_admin(update, context):
         return
     chat_id = update.effective_chat.id
     count = 0
@@ -1056,7 +1087,7 @@ async def unmuteall(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def stats_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not await is_admin(update):
+    if not await is_admin(update, context):
         return
     await update.message.reply_text(
         "*📊 Статистика:*\n"
@@ -1071,7 +1102,7 @@ async def stats_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def addfilter(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not await is_admin(update):
+    if not await is_admin(update, context):
         return
     if not context.args:
         await update.message.reply_text("Укажи слово: /addfilter слово")
@@ -1083,7 +1114,7 @@ async def addfilter(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def delfilter(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not await is_admin(update):
+    if not await is_admin(update, context):
         return
     if not context.args:
         return
@@ -1094,7 +1125,7 @@ async def delfilter(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def filters_list(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not await is_admin(update):
+    if not await is_admin(update, context):
         return
     if not filter_words:
         await update.message.reply_text("Стоп-слов нет.")
@@ -1103,7 +1134,7 @@ async def filters_list(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 
 
 async def welcome_toggle(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not await is_admin(update):
+    if not await is_admin(update, context):
         return
     chat_id = update.effective_chat.id
     arg = (context.args[0] if context.args else "").lower()
@@ -1119,7 +1150,7 @@ async def welcome_toggle(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 
 
 async def antiflood_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not await is_admin(update):
+    if not await is_admin(update, context):
         return
     chat_id = update.effective_chat.id
     args = context.args or []
@@ -1193,7 +1224,7 @@ async def antiflood_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
 
 
 async def setrules(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not await is_admin(update):
+    if not await is_admin(update, context):
         return
     if not context.args:
         await update.message.reply_text("Использование: /setrules текст")
@@ -1205,6 +1236,8 @@ async def setrules(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def rules_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not await is_admin(update, context):
+        return
     text = rules_text.get(update.effective_chat.id)
     if not text:
         await update.message.reply_text("Правила не заданы.")
@@ -1213,7 +1246,7 @@ async def rules_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def schedule_add(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not await is_admin(update):
+    if not await is_admin(update, context):
         return
     msg = update.message
     args = context.args or []
@@ -1239,7 +1272,7 @@ async def schedule_add(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 
 
 async def schedule_list(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not await is_admin(update):
+    if not await is_admin(update, context):
         return
     chat_id = update.effective_chat.id
     lst = schedules.get(chat_id) or []
@@ -1253,7 +1286,7 @@ async def schedule_list(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
 
 
 async def schedule_del(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not await is_admin(update):
+    if not await is_admin(update, context):
         return
     args = context.args or []
     if not args or not args[0].isdigit():
@@ -1384,6 +1417,51 @@ async def business_antiflood_cmd(update: Update, context: ContextTypes.DEFAULT_T
         business_connection_id=connection_id)
 
 
+async def business_spam(update: Update, context: ContextTypes.DEFAULT_TYPE,
+                        connection_id: str, chat_id: int) -> None:
+    """Спам в бизнес-чате (личка с другом) от твоего имени."""
+    msg = update.business_message
+    if not msg:
+        return
+    raw = (msg.text or "").strip()
+    # убираем ".spam" в начале
+    rest = raw[5:].strip() if raw.lower().startswith(".spam") else raw[5:].strip()
+    args = rest.split()
+
+    if len(args) < 2 or not args[0].isdigit():
+        await context.bot.send_message(
+            chat_id=chat_id,
+            text="Использование: .spam <кол-во> <текст>\n"
+                 "Пример: .spam 50 привет\n"
+                 f"Максимум за раз: {SPAM_LIMIT}",
+            business_connection_id=connection_id)
+        return
+
+    count = int(args[0])
+    text = " ".join(args[1:])
+
+    if count < 1:
+        return
+    if count > SPAM_LIMIT:
+        count = SPAM_LIMIT
+
+    sent = 0
+    for _ in range(count):
+        try:
+            await context.bot.send_message(
+                chat_id=chat_id,
+                text=text,
+                business_connection_id=connection_id)
+            sent += 1
+        except Exception as e:
+            logging.exception("Business-спам: ошибка на %s-м: %s", sent + 1, e)
+            break
+        await asyncio.sleep(0.3)
+
+    logging.info("Business-спам в чате %s: отправлено %s из %s, текст=%r",
+                 chat_id, sent, count, text)
+
+
 async def business_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await maybe_auto_unmute(context)
 
@@ -1460,6 +1538,16 @@ async def business_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -
                 await context.bot.send_message(
                     chat_id=chat_id, text=text_out,
                     business_connection_id=connection_id)
+            except Exception:
+                pass
+            return
+
+        if command in {".spam", "/spam"}:
+            await business_spam(update, context, connection_id, chat_id)
+            try:
+                await context.bot.delete_business_messages(
+                    business_connection_id=connection_id,
+                    message_ids=[msg.message_id])
             except Exception:
                 pass
             return
@@ -1614,8 +1702,7 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     except Exception:
         return
 
-    if not await is_admin(update):
-        await q.answer()
+    if not await is_admin(update, context):
         return
 
     if action == "unmute":
@@ -1646,7 +1733,6 @@ async def normal_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     if not msg:
         return
 
-    # Кэшируем @username
     if msg.from_user and msg.from_user.username:
         known_users.setdefault(msg.chat.id, {})[
             msg.from_user.username.lower()
@@ -1681,7 +1767,7 @@ async def normal_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             return
 
     if msg.chat.type in ("group", "supergroup") and msg.chat.id in antiflood_settings:
-        if msg.from_user and not await is_admin(update):
+        if msg.from_user and not await is_admin(update, context):
             settings = antiflood_settings[msg.chat.id]
             key = (msg.chat.id, msg.from_user.id)
             now = datetime.now(timezone.utc)
@@ -1715,9 +1801,13 @@ async def normal_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     command = parts[0].split("@")[0].lower()
     context.args = parts[1:]
 
-    # --- В группах не-админам бот вообще не отвечает на команды ---
+    # В группах - только админам и создателю, иначе молчим
     if msg.chat.type in ("group", "supergroup"):
-        if not await is_admin(update):
+        if not await is_admin(update, context):
+            logging.info(
+                "Игнор команды %s от не-админа %s в чате %s",
+                command, msg.from_user.id if msg.from_user else "?", msg.chat.id
+            )
             return
 
     handlers = {
@@ -1753,6 +1843,8 @@ def main() -> None:
     app.add_handler(TypeHandler(Update, business_handler), group=1)
     app.add_handler(TypeHandler(Update, normal_handler), group=2)
     app.add_handler(CallbackQueryHandler(callback_handler), group=0)
+    app.add_handler(ChatMemberHandler(track_member_status,
+                                      ChatMemberHandler.CHAT_MEMBER), group=0)
 
     if app.job_queue:
         app.job_queue.run_repeating(auto_unmute, interval=60, first=10)
