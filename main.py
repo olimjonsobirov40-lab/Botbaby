@@ -35,8 +35,31 @@ STATE_FILE = Path(__file__).with_name("state.json")
 
 SPAM_LIMIT = 50
 
-# Ссылка на фото для инструкции Business
 HOWTO_BUSINESS_PHOTO_URL = "https://i.postimg.cc/502yX07Z/IMG-20260926-142218-709.jpg"
+
+
+# ---------- Хелпер для цветных кнопок ----------
+def btn(text: str, callback_data: str | None = None, url: str | None = None,
+        style: str | None = None) -> InlineKeyboardButton:
+    """
+    Создаёт InlineKeyboardButton.
+    style: "primary" (синий), "success" (зелёный), "danger" (красный),
+           None — по умолчанию (белый).
+    Если библиотека не поддерживает style — создаст без него.
+    """
+    kwargs = {}
+    if callback_data is not None:
+        kwargs["callback_data"] = callback_data
+    if url is not None:
+        kwargs["url"] = url
+    if style is not None:
+        try:
+            return InlineKeyboardButton(text=text, style=style, **kwargs)
+        except TypeError:
+            # Старая версия PTB — стиль не поддерживается
+            pass
+    return InlineKeyboardButton(text=text, **kwargs)
+
 
 # ---------- Глобальное состояние ----------
 owners: dict[str, int] = {}
@@ -400,61 +423,61 @@ async def track_member_status(update: Update, context: ContextTypes.DEFAULT_TYPE
 # ========== МЕНЮ ==========
 def main_menu_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton("🔌 Как подключить", callback_data="howto:start")],
-        [InlineKeyboardButton("📋 Команды", callback_data="menu:commands"),
-         InlineKeyboardButton("📖 Правила", callback_data="menu:rules")],
-        [InlineKeyboardButton("❓ Помощь", callback_data="menu:help"),
-         InlineKeyboardButton("📊 Статистика", callback_data="menu:stats")],
-        [InlineKeyboardButton("💼 Business", callback_data="menu:business"),
-         InlineKeyboardButton("🎛 Управление", callback_data="biz:list")],
+        [btn("🔌 Как подключить", callback_data="howto:start", style="primary")],
+        [btn("📋 Команды", callback_data="menu:commands"),
+         btn("📖 Правила", callback_data="menu:rules")],
+        [btn("❓ Помощь", callback_data="menu:help"),
+         btn("📊 Статистика", callback_data="menu:stats")],
+        [btn("💼 Business", callback_data="menu:business"),
+         btn("🎛 Управление", callback_data="biz:list", style="primary")],
     ])
 
 
 def commands_category_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton("👥 Для групп", callback_data="menu:cmd_group")],
-        [InlineKeyboardButton("💬 Для личных чатов", callback_data="menu:cmd_business")],
-        [InlineKeyboardButton("⬅️ Назад", callback_data="menu:main")],
+        [btn("👥 Для групп", callback_data="menu:cmd_group", style="primary")],
+        [btn("💬 Для личных чатов", callback_data="menu:cmd_business", style="primary")],
+        [btn("⬅️ Назад", callback_data="menu:main")],
     ])
 
 
 def group_commands_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton("🔇 /mute", callback_data="cmd:mute"),
-         InlineKeyboardButton("🔇 /tmute", callback_data="cmd:tmute")],
-        [InlineKeyboardButton("🔊 /unmute", callback_data="cmd:unmute"),
-         InlineKeyboardButton("🔨 /ban", callback_data="cmd:ban")],
-        [InlineKeyboardButton("👢 /kick", callback_data="cmd:kick"),
-         InlineKeyboardButton("♻️ /unban", callback_data="cmd:unban")],
-        [InlineKeyboardButton("⚠️ /warn", callback_data="cmd:warn"),
-         InlineKeyboardButton("📋 /warns", callback_data="cmd:warns")],
-        [InlineKeyboardButton("🧹 /unwarn", callback_data="cmd:unwarn"),
-         InlineKeyboardButton("📜 /mutelist", callback_data="cmd:mutelist")],
-        [InlineKeyboardButton("🔓 /unmuteall", callback_data="cmd:unmuteall"),
-         InlineKeyboardButton("🌊 /antiflood", callback_data="cmd:antiflood")],
-        [InlineKeyboardButton("👋 /setwelcome", callback_data="cmd:setwelcome"),
-         InlineKeyboardButton("👋 /welcome", callback_data="cmd:welcome")],
-        [InlineKeyboardButton("🚫 /addfilter", callback_data="cmd:addfilter"),
-         InlineKeyboardButton("✅ /delfilter", callback_data="cmd:delfilter")],
-        [InlineKeyboardButton("📜 /setrules", callback_data="cmd:setrules"),
-         InlineKeyboardButton("📖 /rules", callback_data="cmd:rules")],
-        [InlineKeyboardButton("⏰ /schedule", callback_data="cmd:schedule"),
-         InlineKeyboardButton("🗑 /delschedule", callback_data="cmd:delschedule")],
-        [InlineKeyboardButton("🧹 /demote", callback_data="cmd:demote"),
-         InlineKeyboardButton("📊 /stats", callback_data="cmd:stats")],
-        [InlineKeyboardButton("⬅️ Назад", callback_data="menu:commands")],
+        [btn("🔇 /mute", callback_data="cmd:mute"),
+         btn("🔇 /tmute", callback_data="cmd:tmute")],
+        [btn("🔊 /unmute", callback_data="cmd:unmute"),
+         btn("🔨 /ban", callback_data="cmd:ban")],
+        [btn("👢 /kick", callback_data="cmd:kick"),
+         btn("♻️ /unban", callback_data="cmd:unban")],
+        [btn("⚠️ /warn", callback_data="cmd:warn"),
+         btn("📋 /warns", callback_data="cmd:warns")],
+        [btn("🧹 /unwarn", callback_data="cmd:unwarn"),
+         btn("📜 /mutelist", callback_data="cmd:mutelist")],
+        [btn("🔓 /unmuteall", callback_data="cmd:unmuteall"),
+         btn("🌊 /antiflood", callback_data="cmd:antiflood")],
+        [btn("👋 /setwelcome", callback_data="cmd:setwelcome"),
+         btn("👋 /welcome", callback_data="cmd:welcome")],
+        [btn("🚫 /addfilter", callback_data="cmd:addfilter"),
+         btn("✅ /delfilter", callback_data="cmd:delfilter")],
+        [btn("📜 /setrules", callback_data="cmd:setrules"),
+         btn("📖 /rules", callback_data="cmd:rules")],
+        [btn("⏰ /schedule", callback_data="cmd:schedule"),
+         btn("🗑 /delschedule", callback_data="cmd:delschedule")],
+        [btn("🧹 /demote", callback_data="cmd:demote"),
+         btn("📊 /stats", callback_data="cmd:stats")],
+        [btn("⬅️ Назад", callback_data="menu:commands")],
     ])
 
 
 def business_commands_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton("🔇 .mute", callback_data="cmd:bmute"),
-         InlineKeyboardButton("🔊 .unmute", callback_data="cmd:bunmute")],
-        [InlineKeyboardButton("📜 .businesslist", callback_data="cmd:blist")],
-        [InlineKeyboardButton("💬 .autoreply", callback_data="cmd:bautoreply"),
-         InlineKeyboardButton("🌊 .antiflood", callback_data="cmd:bantiflood")],
-        [InlineKeyboardButton("📨 .spam", callback_data="cmd:spam")],
-        [InlineKeyboardButton("⬅️ Назад", callback_data="menu:commands")],
+        [btn("🔇 .mute", callback_data="cmd:bmute"),
+         btn("🔊 .unmute", callback_data="cmd:bunmute")],
+        [btn("📜 .businesslist", callback_data="cmd:blist")],
+        [btn("💬 .autoreply", callback_data="cmd:bautoreply"),
+         btn("🌊 .antiflood", callback_data="cmd:bantiflood")],
+        [btn("📨 .spam", callback_data="cmd:spam")],
+        [btn("⬅️ Назад", callback_data="menu:commands")],
     ])
 
 
@@ -629,11 +652,10 @@ async def howto_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     if action == "group":
         text = HOWTO_GROUP
         back_kb = InlineKeyboardMarkup([
-            [InlineKeyboardButton(
-                "📱 Открыть @BotFather",
-                url="https://t.me/BotFather")],
-            [InlineKeyboardButton("⬅️ Назад", callback_data="howto:start")],
-            [InlineKeyboardButton("🏠 В главное меню", callback_data="menu:main")],
+            [btn("📱 Открыть @BotFather",
+                 url="https://t.me/BotFather", style="primary")],
+            [btn("⬅️ Назад", callback_data="howto:start")],
+            [btn("🏠 В главное меню", callback_data="menu:main")],
         ])
         try:
             await q.edit_message_text(text, parse_mode="Markdown", reply_markup=back_kb)
@@ -642,19 +664,14 @@ async def howto_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         return
 
     if action == "business":
-        # Удаляем текстовое меню
         try:
             await q.message.delete()
         except Exception:
             pass
 
         kb = InlineKeyboardMarkup([
-            [InlineKeyboardButton(
-                "🔗 Подключить",
-                url="tg://settings/edit")],
-            [InlineKeyboardButton(
-                "⬅️ Назад",
-                callback_data="howto:start")],
+            [btn("🔗 Подключить", url="tg://settings/edit", style="primary")],
+            [btn("⬅️ Назад", callback_data="howto:start")],
         ])
         try:
             await context.bot.send_photo(
@@ -666,7 +683,6 @@ async def howto_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             )
         except Exception as e:
             logging.exception("Не удалось отправить фото: %s", e)
-            # Если фото не загрузилось — отправим только текст
             await context.bot.send_message(
                 chat_id=q.message.chat.id,
                 text=HOWTO_BUSINESS,
@@ -678,9 +694,9 @@ async def howto_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     # action == "start"
     text = HOWTO_START
     back_kb = InlineKeyboardMarkup([
-        [InlineKeyboardButton("👥 В группу", callback_data="howto:group")],
-        [InlineKeyboardButton("💼 В Business", callback_data="howto:business")],
-        [InlineKeyboardButton("🏠 В главное меню", callback_data="menu:main")],
+        [btn("👥 В группу", callback_data="howto:group", style="primary")],
+        [btn("💼 В Business", callback_data="howto:business", style="primary")],
+        [btn("🏠 В главное меню", callback_data="menu:main")],
     ])
     try:
         await q.edit_message_text(text, parse_mode="Markdown", reply_markup=back_kb)
@@ -735,8 +751,8 @@ async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         text = COMMAND_DETAILS.get(key, "Информация недоступна.")
         back_to = "menu:cmd_business" if key.startswith("b") or key == "spam" else "menu:cmd_group"
         back = InlineKeyboardMarkup([
-            [InlineKeyboardButton("⬅️ К списку", callback_data=back_to)],
-            [InlineKeyboardButton("🏠 В главное меню", callback_data="menu:main")],
+            [btn("⬅️ К списку", callback_data=back_to)],
+            [btn("🏠 В главное меню", callback_data="menu:main")],
         ])
         try:
             await q.edit_message_text(text, parse_mode="Markdown", reply_markup=back)
@@ -771,20 +787,30 @@ async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
 # ========== BUSINESS UI ==========
 def business_menu_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton("💼 Мои Business-чаты", callback_data="biz:list")],
-        [InlineKeyboardButton("⬅️ В главное меню", callback_data="menu:main")],
+        [btn("💼 Мои Business-чаты", callback_data="biz:list", style="primary")],
+        [btn("⬅️ В главное меню", callback_data="menu:main")],
     ])
 
 
 def biz_chat_keyboard(connection_id: str, chat_id: int) -> InlineKeyboardMarkup:
     cid_short = connection_id[:8]
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton("🔇 Мут 5 мин", callback_data=f"biz:mute:{cid_short}:{chat_id}:5m"),
-         InlineKeyboardButton("🔇 Мут 1 час", callback_data=f"biz:mute:{cid_short}:{chat_id}:1h")],
-        [InlineKeyboardButton("🔇 Мут навсегда", callback_data=f"biz:mute:{cid_short}:{chat_id}:forever")],
-        [InlineKeyboardButton("🔊 Размут", callback_data=f"biz:unmute:{cid_short}:{chat_id}")],
-        [InlineKeyboardButton("📨 Спам", callback_data=f"biz:spam:{cid_short}:{chat_id}")],
-        [InlineKeyboardButton("⬅️ К списку", callback_data="biz:list")],
+        [btn("🔇 Мут 5 мин",
+             callback_data=f"biz:mute:{cid_short}:{chat_id}:5m",
+             style="primary"),
+         btn("🔇 Мут 1 час",
+             callback_data=f"biz:mute:{cid_short}:{chat_id}:1h",
+             style="primary")],
+        [btn("🔇 Мут навсегда",
+             callback_data=f"biz:mute:{cid_short}:{chat_id}:forever",
+             style="danger")],
+        [btn("🔊 Размут",
+             callback_data=f"biz:unmute:{cid_short}:{chat_id}",
+             style="success")],
+        [btn("📨 Спам",
+             callback_data=f"biz:spam:{cid_short}:{chat_id}",
+             style="primary")],
+        [btn("⬅️ К списку", callback_data="biz:list")],
     ])
 
 
@@ -818,9 +844,10 @@ async def biz_show_chats(update: Update, context: ContextTypes.DEFAULT_TYPE,
     rows = []
     for chat_id, name in chats.items():
         short = connection_id[:8]
-        rows.append([InlineKeyboardButton(
-            f"💬 {name}", callback_data=f"biz:open:{short}:{chat_id}")])
-    rows.append([InlineKeyboardButton("⬅️ В главное меню", callback_data="menu:main")])
+        rows.append([btn(f"💬 {name}",
+                         callback_data=f"biz:open:{short}:{chat_id}",
+                         style="primary")])
+    rows.append([btn("⬅️ В главное меню", callback_data="menu:main")])
     kb = InlineKeyboardMarkup(rows)
     text = f"*💼 Business-чаты ({len(chats)}):*\n\nВыбери чат:"
     if edit and update.callback_query:
@@ -929,7 +956,9 @@ async def biz_handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
         }
         name = business_chats.get(connection_id, {}).get(chat_id, str(chat_id))
         cancel_kb = InlineKeyboardMarkup([[
-            InlineKeyboardButton("❌ Отмена", callback_data=f"biz:open:{short}:{chat_id}")]])
+            btn("❌ Отмена",
+                callback_data=f"biz:open:{short}:{chat_id}",
+                style="danger")]])
         await q.edit_message_text(
             f"📨 *Спам в чат с {name}*\n\n"
             f"Напиши: `<кол-во> <текст>`\n"
@@ -1051,10 +1080,12 @@ async def tmute(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if reason:
             text += f"\nПричина: {reason}"
         kb = InlineKeyboardMarkup([[
-            InlineKeyboardButton("Размутить",
-                callback_data=f"unmute:{update.effective_chat.id}:{target_id}"),
-            InlineKeyboardButton("Забанить",
-                callback_data=f"ban:{update.effective_chat.id}:{target_id}")]])
+            btn("Размутить",
+                callback_data=f"unmute:{update.effective_chat.id}:{target_id}",
+                style="success"),
+            btn("Забанить",
+                callback_data=f"ban:{update.effective_chat.id}:{target_id}",
+                style="danger")]])
         await msg.reply_text(text, reply_markup=kb)
     except Exception as e:
         await msg.reply_text(f"⚠️ Ошибка: {e}")
@@ -1113,10 +1144,12 @@ async def group_mute(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         if reason:
             text += f"\nПричина: {reason}"
         kb = InlineKeyboardMarkup([[
-            InlineKeyboardButton("Размутить",
-                callback_data=f"unmute:{update.effective_chat.id}:{target.id}"),
-            InlineKeyboardButton("Забанить",
-                callback_data=f"ban:{update.effective_chat.id}:{target.id}")]])
+            btn("Размутить",
+                callback_data=f"unmute:{update.effective_chat.id}:{target.id}",
+                style="success"),
+            btn("Забанить",
+                callback_data=f"ban:{update.effective_chat.id}:{target.id}",
+                style="danger")]])
         await msg.reply_text(text, reply_markup=kb)
     except Exception as e:
         await msg.reply_text(f"Ошибка: {e}")
