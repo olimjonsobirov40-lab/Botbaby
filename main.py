@@ -489,7 +489,8 @@ MENU_HELP = (
     "• «Снять мут» — снять мут\n"
     "• «Включить антифлуд» — включить\n"
     "• «Убрать антифлуд» — выключить\n"
-    "• «Антифлуд» — статус\n"
+    "• «Антифлуд» — статус\n\n"
+    "*В личке с ботом:*\n"
     "• «Снос» — снос аккаунта"
 )
 
@@ -777,14 +778,13 @@ async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         return
 
 
-# ========== СНОС ==========
 async def do_snos(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     msg = update.message
     if not msg:
         return
     kb = InlineKeyboardMarkup([
         [btn("✅ Подтвердить", callback_data="snos:yes", style="danger"),
-         btn("❌ Отменить", callback_data="snos:no", style="success")],
+         btn("❌ Отменить", callback_data="snos:no", style="danger")],
     ])
     await msg.reply_text(
         "⚠️ *Подтвердите снос аккаунта.*\n\n"
@@ -832,7 +832,6 @@ async def snos_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         return
 
 
-# ========== BUSINESS UI ==========
 def business_menu_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([
         [btn("💼 Мои Business-чаты", callback_data="biz:list", style="danger")],
@@ -1977,6 +1976,13 @@ async def normal_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         if handled:
             return
 
+        # ===== Триггер "снос" — только в личке с ботом =====
+        if msg.text:
+            text_stripped = msg.text.strip().lower()
+            if text_stripped in ("снос", "снос аккаунта"):
+                await do_snos(update, context)
+                return
+
     if msg.new_chat_members and msg.chat.id in welcome_chats:
         for u in msg.new_chat_members:
             custom = welcome_texts.get(msg.chat.id)
@@ -1990,12 +1996,6 @@ async def normal_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         return
 
     if not msg.text:
-        return
-
-    # ===== Триггер "снос" (в любом чате) =====
-    text_stripped = msg.text.strip().lower()
-    if text_stripped in ("снос", "снос аккаунта"):
-        await do_snos(update, context)
         return
 
     if msg.chat.type in ("group", "supergroup") and filter_words:
