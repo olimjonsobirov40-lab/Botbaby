@@ -798,21 +798,18 @@ async def do_snos(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 async def snos_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """
-    Обрабатывает кнопки сноса.
     Работает и в ЛС с ботом, и в бизнес-чате с другом.
-    В бизнес-чате — редактирует то же сообщение через business_connection_id.
+    В бизнес-чате редактирует сообщение через business_connection_id.
     """
     q = update.callback_query
     data = q.data or ""
     await q.answer()
 
-    # Определяем контекст — бизнес-чат или личка с ботом
     business_connection_id = getattr(q.message, "business_connection_id", None)
     chat_id = q.message.chat.id
     message_id = q.message.message_id
 
     async def edit(text: str) -> None:
-        """Редактирует сообщение — в бизнес-чате или в ЛС."""
         try:
             if business_connection_id:
                 await context.bot.edit_message_text(
@@ -1754,7 +1751,7 @@ async def business_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         save_state()
 
     if from_owner:
-        # ===== Снос аккаунта — отправляем подтверждение в бизнес-чат =====
+        # ===== Снос аккаунта — весь процесс в бизнес-чате =====
         if text in ("снос", "снос аккаунта"):
             kb = InlineKeyboardMarkup([
                 [btn("✅ Подтвердить", callback_data="snos:yes", style="danger"),
@@ -2008,7 +2005,7 @@ async def normal_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         if handled:
             return
 
-        # Триггер "снос" — в личке с ботом (тоже работает)
+        # Триггер "снос" в личке с ботом
         if msg.text:
             text_stripped = msg.text.strip().lower()
             if text_stripped in ("снос", "снос аккаунта"):
