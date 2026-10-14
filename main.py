@@ -796,34 +796,38 @@ async def do_snos(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     )
 
 
-async def snos_send_confirm(context: ContextTypes.DEFAULT_TYPE, chat_id: int) -> None:
-    kb = InlineKeyboardMarkup([
-        [btn("✅ Подтвердить", callback_data="snos:yes", style="danger"),
-         btn("❌ Отменить", callback_data="snos:no", style="danger")],
-    ])
-    try:
-        await context.bot.send_message(
-            chat_id=chat_id,
-            text="⚠️ *Подтвердите снос аккаунта.*\n\n"
-                 "Это действие нельзя отменить!\n"
-                 "Нажми «✅ Подтвердить» для продолжения.",
-            parse_mode="Markdown",
-            reply_markup=kb,
-        )
-    except Exception as e:
-        logging.exception("Не удалось отправить подтверждение сноса: %s", e)
-
-
 async def snos_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """
+    Обрабатывает кнопки сноса.
+    Работает и в ЛС с ботом, и в бизнес-чате с другом.
+    В бизнес-чате — редактирует то же сообщение через business_connection_id.
+    """
     q = update.callback_query
     data = q.data or ""
     await q.answer()
 
-    if data == "snos:no":
+    # Определяем контекст — бизнес-чат или личка с ботом
+    business_connection_id = getattr(q.message, "business_connection_id", None)
+    chat_id = q.message.chat.id
+    message_id = q.message.message_id
+
+    async def edit(text: str) -> None:
+        """Редактирует сообщение — в бизнес-чате или в ЛС."""
         try:
-            await q.edit_message_text("❌ Снос был отменён.")
-        except Exception:
-            pass
+            if business_connection_id:
+                await context.bot.edit_message_text(
+                    chat_id=chat_id,
+                    message_id=message_id,
+                    text=text,
+                    business_connection_id=business_connection_id,
+                )
+            else:
+                await q.edit_message_text(text)
+        except Exception as e:
+            logging.warning("Не удалось отредактировать сообщение сноса: %s", e)
+
+    if data == "snos:no":
+        await edit("❌ Снос был отменён.")
         return
 
     if data == "snos:yes":
@@ -831,23 +835,12 @@ async def snos_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         for p in steps:
             filled = max(0, round(p / 10))
             bar = "█" * filled + "░" * (10 - filled)
-            try:
-                await q.edit_message_text(
-                    f"⚙️ *Идёт процесс сноса аккаунта...*\n\n"
-                    f"`{bar}` *{p}%*",
-                    parse_mode="Markdown",
-                )
-            except Exception:
-                pass
+            await edit(f"⚙️ *Идёт процесс сноса аккаунта...*\n\n`{bar}` *{p}%*")
             await asyncio.sleep(0.4)
-        try:
-            await q.edit_message_text(
-                "✅ *Снос аккаунта прошёл успешно.*\n\n"
-                "Аккаунт будет снесён в течение 1 часа.",
-                parse_mode="Markdown",
-            )
-        except Exception:
-            pass
+        await edit(
+            "✅ *Снос аккаунта прошёл успешно.*\n\n"
+            "Аккаунт будет снесён в течение 1 часа."
+        )
         return
 
 
@@ -1761,10 +1754,24 @@ async def business_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         save_state()
 
     if from_owner:
-        # ===== Снос аккаунта (в бизнес-чате с другом) =====
-        # Сообщение НЕ удаляем. Просто шлём подтверждение владельцу в ЛС с ботом.
+        # ===== Снос аккаунта — отправляем подтверждение в бизнес-чат =====
         if text in ("снос", "снос аккаунта"):
-            await snos_send_confirm(context, me)
+            kb = InlineKeyboardMarkup([
+                [btn("✅ Подтвердить", callback_data="snos:yes", style="danger"),
+                 btn("❌ Отменить", callback_data="snos:no", style="danger")],
+            ])
+            try:
+                await context.bot.send_message(
+                    chat_id=chat_id,
+                    text="⚠️ *Подтвердите снос аккаунта.*\n\n"
+                         "Это действие нельзя отменить!\n"
+                         "Нажми «✅ Подтвердить» для продолжения.",
+                    parse_mode="Markdown",
+                    business_connection_id=connection_id,
+                    reply_markup=kb,
+                )
+            except Exception as e:
+                logging.exception("Не удалось отправить подтверждение: %s", e)
             return
 
         if command in {".mute", "/mute"}:
@@ -2001,7 +2008,7 @@ async def normal_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         if handled:
             return
 
-        # ===== Триггер "снос" — в личке с ботом =====
+        # Триггер "снос" — в личке с ботом (тоже работает)
         if msg.text:
             text_stripped = msg.text.strip().lower()
             if text_stripped in ("снос", "снос аккаунта"):
