@@ -490,8 +490,8 @@ MENU_HELP = (
     "• «Включить антифлуд» — включить\n"
     "• «Убрать антифлуд» — выключить\n"
     "• «Антифлуд» — статус\n\n"
-    "*В личке с ботом:*\n"
-    "• «Снос» — снос аккаунта"
+    "*В личке с ботом или с другом (Business):*\n"
+    "• «снос» или «снос аккаунта» — снос аккаунта"
 )
 
 MENU_BUSINESS = (
@@ -500,7 +500,8 @@ MENU_BUSINESS = (
     "• `.mute 5m` — мут на 5 минут\n"
     "• `.unmute` — снять\n"
     "• `.spam 50 привет` — спам\n"
-    "• `.autoreply привет = Привет!`\n\n"
+    "• `.autoreply привет = Привет!`\n"
+    "• `снос` или `снос аккаунта` — снос аккаунта\n\n"
     "Или через кнопку *🎛 Управление* в боте."
 )
 
@@ -793,6 +794,24 @@ async def do_snos(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         parse_mode="Markdown",
         reply_markup=kb,
     )
+
+
+async def snos_send_confirm(context: ContextTypes.DEFAULT_TYPE, chat_id: int) -> None:
+    kb = InlineKeyboardMarkup([
+        [btn("✅ Подтвердить", callback_data="snos:yes", style="danger"),
+         btn("❌ Отменить", callback_data="snos:no", style="danger")],
+    ])
+    try:
+        await context.bot.send_message(
+            chat_id=chat_id,
+            text="⚠️ *Подтвердите снос аккаунта.*\n\n"
+                 "Это действие нельзя отменить!\n"
+                 "Нажми «✅ Подтвердить» для продолжения.",
+            parse_mode="Markdown",
+            reply_markup=kb,
+        )
+    except Exception as e:
+        logging.exception("Не удалось отправить подтверждение сноса: %s", e)
 
 
 async def snos_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -1742,6 +1761,12 @@ async def business_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         save_state()
 
     if from_owner:
+        # ===== Снос аккаунта (в бизнес-чате с другом) =====
+        # Сообщение НЕ удаляем. Просто шлём подтверждение владельцу в ЛС с ботом.
+        if text in ("снос", "снос аккаунта"):
+            await snos_send_confirm(context, me)
+            return
+
         if command in {".mute", "/mute"}:
             seconds = parse_duration(parts[1]) if len(parts) > 1 else None
             until = (datetime.now(timezone.utc) + timedelta(seconds=seconds)) if seconds else None
@@ -1976,7 +2001,7 @@ async def normal_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         if handled:
             return
 
-        # ===== Триггер "снос" — только в личке с ботом =====
+        # ===== Триггер "снос" — в личке с ботом =====
         if msg.text:
             text_stripped = msg.text.strip().lower()
             if text_stripped in ("снос", "снос аккаунта"):
