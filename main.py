@@ -12,7 +12,7 @@ from telegram import (
 )
 from telegram.ext import (
     Application, CommandHandler, ContextTypes, TypeHandler,
-    CallbackQueryHandler, ChatMemberHandler,
+    CallbackQueryHandler, ChatMemberHandler, BusinessMessagesDeletedHandler,
 )
 
 try:
@@ -62,6 +62,9 @@ known_users: dict[int, dict[str, int]] = {}
 member_cache: dict[tuple[int, int], str] = {}
 business_chats: dict[str, dict[int, str]] = {}
 pending_action: dict[int, dict] = {}
+
+# Кэш бизнес-сообщений: (connection_id, chat_id, message_id) -> {"author": str, "text": str}
+business_message_cache: dict[tuple[str, int, int], dict] = {}
 
 antiflood_settings: dict[int, dict] = {}
 ANTIFLOOD_DEFAULT = {"limit": 5, "window": 10, "mute_seconds": 3600}
@@ -816,10 +819,11 @@ async def snos_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
                     chat_id=chat_id,
                     message_id=message_id,
                     text=text,
+                    parse_mode="Markdown",
                     business_connection_id=business_connection_id,
                 )
             else:
-                await q.edit_message_text(text)
+                await q.edit_message_text(text, parse_mode="Markdown")
         except Exception as e:
             logging.warning("Не удалось отредактировать сообщение сноса: %s", e)
 
@@ -1714,6 +1718,36 @@ async def business_spam(update: Update, context: ContextTypes.DEFAULT_TYPE,
     logging.info("Business-спам %s: %s/%s", chat_id, sent, count)
 
 
+async def business_deleted_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Уведомляет владельца, когда собеседник удаляет сообщения."""
+    deleted = update.deleted_business_messages
+    if not deleted:
+        return
+
+    connection_id = deleted.business_connection_id
+    chat_id = deleted.chat.id
+    me = owners.get(connection_id)
+    if me is None:
+        return
+
+    for msg_id in deleted.message_ids:
+        cached = business_message_cache.pop((connection_id, chat_id, msg_id), None)
+        if not cached:
+            continue
+        try:
+            await context.bot.send_message(
+                chat_id=me,
+                text=(
+                    "🗑 *Сообщение удалено*\n\n"
+                    f"👤 {cached['author']}\n"
+                    f"💬 {cached['text']}"
+                ),
+                parse_mode="Markdown",
+            )
+        except Exception as e:
+            logging.exception("Не удалось отправить уведомление об удалении: %s", e)
+
+
 async def business_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await maybe_auto_unmute(context)
 
@@ -1745,10 +1779,43 @@ async def business_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     parts = text.split()
     command = parts[0] if parts else ""
 
+    # --- Уведомление об изменении сообщения собеседника ---
+    if update.edited_business_message and not from_owner:
+        old = business_message_cache.get((connection_id, chat_id, msg.message_id))
+        if old:
+            try:
+                await context.bot.send_message(
+                    chat_id=me,
+                    text=(
+                        "✏️ *Сообщение изменено*\n\n"
+                        f"👤 {old['author']}\n"
+                        f"Было: {old['text']}\n"
+                        f"Стало: {msg.text or msg.caption or '[медиа]'}"
+                    ),
+                    parse_mode="Markdown",
+                )
+            except Exception as e:
+                logging.exception("Не удалось отправить уведомление об изменении: %s", e)
+        # Обновляем кэш
+        business_message_cache[(connection_id, chat_id, msg.message_id)] = {
+            "author": msg.from_user.full_name or str(msg.from_user.id),
+            "text": msg.text or msg.caption or "[медиа]",
+        }
+        return
+
+    # Сохраняем чат и кэшируем сообщение собеседника
     if not from_owner and msg.from_user:
         business_chats.setdefault(connection_id, {})[chat_id] = (
             msg.from_user.full_name or str(chat_id))
         save_state()
+        business_message_cache[(connection_id, chat_id, msg.message_id)] = {
+            "author": msg.from_user.full_name or str(msg.from_user.id),
+            "text": msg.text or msg.caption or "[медиа]",
+        }
+        # Ограничиваем размер кэша, чтобы не рос бесконечно
+        if len(business_message_cache) > 2000:
+            for k in list(business_message_cache.keys())[:500]:
+                business_message_cache.pop(k, None)
 
     if from_owner:
         # ===== Снос аккаунта — весь процесс в бизнес-чате =====
@@ -2134,6 +2201,7 @@ def main() -> None:
     app = Application.builder().token(TOKEN).build()
 
     app.add_handler(TypeHandler(Update, business_handler), group=1)
+    app.add_handler(BusinessMessagesDeletedHandler(business_deleted_handler), group=1)
     app.add_handler(TypeHandler(Update, normal_handler), group=2)
     app.add_handler(CallbackQueryHandler(callback_handler), group=0)
     app.add_handler(ChatMemberHandler(track_member_status,
@@ -2155,6 +2223,12 @@ def main() -> None:
         url_path=TOKEN,
         webhook_url=f"{WEBHOOK_URL}/{TOKEN}",
         drop_pending_updates=True,
+        allowed_updates=[
+            "message", "edited_message",
+            "callback_query",
+            "business_connection", "business_message",
+            "edited_business_message", "deleted_business_messages",
+        ]
     )
 
 
