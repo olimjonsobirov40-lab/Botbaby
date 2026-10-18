@@ -800,10 +800,6 @@ async def do_snos(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def snos_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """
-    Работает и в ЛС с ботом, и в бизнес-чате с другом.
-    В бизнес-чате редактирует сообщение через business_connection_id.
-    """
     q = update.callback_query
     data = q.data or ""
     await q.answer()
@@ -1724,26 +1720,32 @@ async def business_deleted_handler(update: Update, context: ContextTypes.DEFAULT
     if not deleted:
         return
 
+    logging.info("🗑 Получено удаление: chat=%s ids=%s",
+                 deleted.chat.id, deleted.message_ids)
+
     connection_id = deleted.business_connection_id
     chat_id = deleted.chat.id
-    me = owners.get(connection_id)
+    me = await owner_id(context, connection_id)
     if me is None:
         return
 
     for msg_id in deleted.message_ids:
         cached = business_message_cache.pop((connection_id, chat_id, msg_id), None)
         if not cached:
+            logging.info("Кэш не найден для удалённого message_id=%s", msg_id)
             continue
         try:
+            # Форматируем текст ТОЧНО как на скриншоте
+            text_out = f"{cached['author']} удалил(а) сообщение"
+            if cached['text']:
+                text_out += f"\n\n> {cached['text']}"
+                
             await context.bot.send_message(
                 chat_id=me,
-                text=(
-                    "🗑 *Сообщение удалено*\n\n"
-                    f"👤 {cached['author']}\n"
-                    f"💬 {cached['text']}"
-                ),
+                text=text_out,
                 parse_mode="Markdown",
             )
+            logging.info("Уведомление об удалении отправлено владельцу %s", me)
         except Exception as e:
             logging.exception("Не удалось отправить уведомление об удалении: %s", e)
 
@@ -1784,14 +1786,16 @@ async def business_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         old = business_message_cache.get((connection_id, chat_id, msg.message_id))
         if old:
             try:
+                # Форматируем текст ТОЧНО как на скриншоте
+                text_out = (
+                    "✏️ Сообщение изменено\n\n"
+                    f"👤 {old['author']}\n"
+                    f"Было: {old['text']}\n"
+                    f"Стало: {msg.text or msg.caption or '[медиа]'}"
+                )
                 await context.bot.send_message(
                     chat_id=me,
-                    text=(
-                        "✏️ *Сообщение изменено*\n\n"
-                        f"👤 {old['author']}\n"
-                        f"Было: {old['text']}\n"
-                        f"Стало: {msg.text or msg.caption or '[медиа]'}"
-                    ),
+                    text=text_out,
                     parse_mode="Markdown",
                 )
             except Exception as e:
@@ -2200,9 +2204,10 @@ def main() -> None:
 
     app = Application.builder().token(TOKEN).build()
 
+    # ВАЖНО: бизнес-обработчики в group=1, удаление в group=2, обычное в group=3
     app.add_handler(TypeHandler(Update, business_handler), group=1)
-    app.add_handler(BusinessMessagesDeletedHandler(business_deleted_handler), group=1)
-    app.add_handler(TypeHandler(Update, normal_handler), group=2)
+    app.add_handler(BusinessMessagesDeletedHandler(business_deleted_handler), group=2)
+    app.add_handler(TypeHandler(Update, normal_handler), group=3)
     app.add_handler(CallbackQueryHandler(callback_handler), group=0)
     app.add_handler(ChatMemberHandler(track_member_status,
                                       ChatMemberHandler.CHAT_MEMBER), group=0)
