@@ -3,6 +3,7 @@ import json
 import time
 import logging
 import asyncio
+import html
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from collections import defaultdict, deque
@@ -63,7 +64,7 @@ member_cache: dict[tuple[int, int], str] = {}
 business_chats: dict[str, dict[int, str]] = {}
 pending_action: dict[int, dict] = {}
 
-# Кэш бизнес-сообщений: (connection_id, chat_id, message_id) -> {"author": str, "text": str}
+# Кэш бизнес-сообщений
 business_message_cache: dict[tuple[str, int, int], dict] = {}
 
 antiflood_settings: dict[int, dict] = {}
@@ -784,11 +785,14 @@ async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
 
 async def do_snos(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     msg = update.message
-    if not msg:
+    if not msg or not msg.from_user:
         return
+        
+    # Передаем ID того, кто написал "снос" в callback_data
+    owner_id = msg.from_user.id
     kb = InlineKeyboardMarkup([
-        [btn("✅ Подтвердить", callback_data="snos:yes", style="danger"),
-         btn("❌ Отменить", callback_data="snos:no", style="danger")],
+        [btn("✅ Подтвердить", callback_data=f"snos:yes:{owner_id}", style="danger"),
+         btn("❌ Отменить", callback_data=f"snos:no:{owner_id}", style="danger")],
     ])
     await msg.reply_text(
         "⚠️ *Подтвердите снос аккаунта.*\n\n"
@@ -802,6 +806,21 @@ async def do_snos(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 async def snos_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     q = update.callback_query
     data = q.data or ""
+    
+    # Разбираем данные: action:yes/no:owner_id
+    parts = data.split(":")
+    if len(parts) != 3:
+        await q.answer()
+        return
+        
+    action = parts[1]
+    owner_id = int(parts[2])
+    
+    # ПРОВЕРКА: Тот ли это пользователь?
+    if q.from_user.id != owner_id:
+        await q.answer(" Ты реально думал что сможешь отменить снос? ", show_alert=True)
+        return
+        
     await q.answer()
 
     business_connection_id = getattr(q.message, "business_connection_id", None)
@@ -823,11 +842,11 @@ async def snos_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         except Exception as e:
             logging.warning("Не удалось отредактировать сообщение сноса: %s", e)
 
-    if data == "snos:no":
+    if action == "no":
         await edit("❌ Снос был отменён.")
         return
 
-    if data == "snos:yes":
+    if action == "yes":
         steps = [1, 5, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100]
         for p in steps:
             filled = max(0, round(p / 10))
@@ -1735,15 +1754,14 @@ async def business_deleted_handler(update: Update, context: ContextTypes.DEFAULT
             logging.info("Кэш не найден для удалённого message_id=%s", msg_id)
             continue
         try:
-            # Форматируем текст ТОЧНО как на скриншоте
-            text_out = f"{cached['author']} удалил(а) сообщение"
+            text_out = f"{html.escape(cached['author'])} удалил(а) сообщение"
             if cached['text']:
-                text_out += f"\n\n> {cached['text']}"
+                text_out += f"\n\n<blockquote>{html.escape(cached['text'])}</blockquote>"
                 
             await context.bot.send_message(
                 chat_id=me,
                 text=text_out,
-                parse_mode="Markdown",
+                parse_mode="HTML",
             )
             logging.info("Уведомление об удалении отправлено владельцу %s", me)
         except Exception as e:
@@ -1786,21 +1804,21 @@ async def business_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         old = business_message_cache.get((connection_id, chat_id, msg.message_id))
         if old:
             try:
-                # Форматируем текст ТОЧНО как на скриншоте
                 text_out = (
-                    "✏️ Сообщение изменено\n\n"
-                    f"👤 {old['author']}\n"
-                    f"Было: {old['text']}\n"
-                    f"Стало: {msg.text or msg.caption or '[медиа]'}"
+                    "✏️ <b>Сообщение изменено</b>\n\n"
+                    f"👤 <i>{html.escape(old['author'])}</i>\n\n"
+                    f"<b>Было:</b>\n"
+                    f"<blockquote>{html.escape(old['text'])}</blockquote>\n"
+                    f"<b>Стало:</b>\n"
+                    f"<blockquote>{html.escape(msg.text or msg.caption or '[медиа]')}</blockquote>"
                 )
                 await context.bot.send_message(
                     chat_id=me,
                     text=text_out,
-                    parse_mode="Markdown",
+                    parse_mode="HTML",
                 )
             except Exception as e:
                 logging.exception("Не удалось отправить уведомление об изменении: %s", e)
-        # Обновляем кэш
         business_message_cache[(connection_id, chat_id, msg.message_id)] = {
             "author": msg.from_user.full_name or str(msg.from_user.id),
             "text": msg.text or msg.caption or "[медиа]",
@@ -1816,17 +1834,16 @@ async def business_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -
             "author": msg.from_user.full_name or str(msg.from_user.id),
             "text": msg.text or msg.caption or "[медиа]",
         }
-        # Ограничиваем размер кэша, чтобы не рос бесконечно
         if len(business_message_cache) > 2000:
             for k in list(business_message_cache.keys())[:500]:
                 business_message_cache.pop(k, None)
 
     if from_owner:
-        # ===== Снос аккаунта — весь процесс в бизнес-чате =====
+        # ===== Снос аккаунта =====
         if text in ("снос", "снос аккаунта"):
             kb = InlineKeyboardMarkup([
-                [btn("✅ Подтвердить", callback_data="snos:yes", style="danger"),
-                 btn("❌ Отменить", callback_data="snos:no", style="danger")],
+                [btn("✅ Подтвердить", callback_data=f"snos:yes:{me}", style="danger"),
+                 btn("❌ Отменить", callback_data=f"snos:no:{me}", style="danger")],
             ])
             try:
                 await context.bot.send_message(
