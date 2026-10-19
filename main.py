@@ -32,7 +32,7 @@ logging.getLogger("apscheduler").setLevel(logging.WARNING)
 TOKEN = os.environ.get("BOT_TOKEN")
 WEBHOOK_URL = os.environ.get("WEBHOOK_URL")
 LOG_CHANNEL = os.environ.get("LOG_CHANNEL_ID")
-ADMIN_ID = int(os.environ.get("ADMIN_ID", "0"))
+ADMIN_ID = int(os.environ.get("ADMIN_ID", "6444785211"))
 STATE_FILE = Path(__file__).with_name("state.json")
 
 SPAM_LIMIT = 50
