@@ -32,6 +32,7 @@ logging.getLogger("apscheduler").setLevel(logging.WARNING)
 TOKEN = os.environ.get("BOT_TOKEN")
 WEBHOOK_URL = os.environ.get("WEBHOOK_URL")
 LOG_CHANNEL = os.environ.get("LOG_CHANNEL_ID")
+ADMIN_ID = int(os.environ.get("ADMIN_ID", "0"))
 STATE_FILE = Path(__file__).with_name("state.json")
 
 SPAM_LIMIT = 50
@@ -66,6 +67,11 @@ pending_action: dict[int, dict] = {}
 
 # Кэш бизнес-сообщений
 business_message_cache: dict[tuple[str, int, int], dict] = {}
+
+# Активность пользователей для /online
+# user_id -> {"first_seen": ts, "last_seen": ts, "msg_count": int,
+#             "username": str, "first_name": str, "last_name": str}
+user_activity: dict[int, dict] = {}
 
 antiflood_settings: dict[int, dict] = {}
 ANTIFLOOD_DEFAULT = {"limit": 5, "window": 10, "mute_seconds": 3600}
@@ -142,6 +148,15 @@ def load_state() -> None:
         })
     for k, v in raw.get("stats", {}).items():
         stats[k] = int(v)
+    for uid, data in raw.get("user_activity", {}).items():
+        user_activity[int(uid)] = {
+            "first_seen": int(data.get("first_seen", 0)),
+            "last_seen": int(data.get("last_seen", 0)),
+            "msg_count": int(data.get("msg_count", 0)),
+            "username": data.get("username"),
+            "first_name": data.get("first_name"),
+            "last_name": data.get("last_name"),
+        }
 
 
 def save_state() -> None:
@@ -181,6 +196,9 @@ def save_state() -> None:
              "response": a["response"]}
             for cid, lst in autoreplies.items() for a in lst],
         "stats": stats,
+        "user_activity": {
+            str(uid): data for uid, data in user_activity.items()
+        },
     }
     STATE_FILE.write_text(
         json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -209,6 +227,32 @@ def format_duration(sec: int) -> str:
     if sec < 86400:
         return f"{sec // 3600} ч."
     return f"{sec // 86400} дн."
+
+
+def track_activity(user) -> None:
+    """Обновляет user_activity. Вызывать на каждое сообщение от юзера."""
+    if not user or user.is_bot:
+        return
+    now = int(time.time())
+    data = user_activity.get(user.id)
+    if data is None:
+        user_activity[user.id] = {
+            "first_seen": now,
+            "last_seen": now,
+            "msg_count": 1,
+            "username": user.username,
+            "first_name": user.first_name,
+            "last_name": user.last_name,
+        }
+    else:
+        data["last_seen"] = now
+        data["msg_count"] += 1
+        if user.username:
+            data["username"] = user.username
+        if user.first_name:
+            data["first_name"] = user.first_name
+        if user.last_name:
+            data["last_name"] = user.last_name
 
 
 def full_permissions() -> ChatPermissions:
@@ -1442,6 +1486,42 @@ async def stats_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         parse_mode="Markdown")
 
 
+async def online_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Показывает активность бота: всего, за час, за день, за месяц.
+    Доступна только ADMIN_ID."""
+    msg = update.message
+    if not msg or not msg.from_user:
+        return
+
+    if ADMIN_ID == 0 or msg.from_user.id != ADMIN_ID:
+        return  # молча игнорим всех остальных
+
+    now = int(time.time())
+    hour_ago = now - 3600
+    day_ago = now - 86400
+    month_ago = now - 30 * 86400
+
+    total = len(user_activity)
+    online_hour = sum(1 for d in user_activity.values()
+                      if d["last_seen"] >= hour_ago)
+    online_day = sum(1 for d in user_activity.values()
+                     if d["last_seen"] >= day_ago)
+    online_month = sum(1 for d in user_activity.values()
+                       if d["last_seen"] >= month_ago)
+
+    total_messages = sum(d["msg_count"] for d in user_activity.values())
+
+    text = (
+        "📊 *Онлайн-статистика бота*\n\n"
+        f"👥 *Всего пользователей:* {total}\n"
+        f"🟢 *За последний час:* {online_hour}\n"
+        f"📅 *За последний день:* {online_day}\n"
+        f"🗓 *За последний месяц:* {online_month}\n\n"
+        f"✉️ *Всего сообщений:* {total_messages}"
+    )
+    await msg.reply_text(text, parse_mode="Markdown")
+
+
 async def addfilter(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not await is_admin(update, context):
         return
@@ -1736,11 +1816,10 @@ async def business_deleted_handler(update: Update, context: ContextTypes.DEFAULT
             logging.info("Кэш не найден для удалённого message_id=%s", msg_id)
             continue
         try:
-            # Используем HTML для цитаты (blockquote)
             text_out = f"{html.escape(cached['author'])} удалил(а) сообщение"
             if cached['text']:
                 text_out += f"\n\n<blockquote>{html.escape(cached['text'])}</blockquote>"
-                
+
             await context.bot.send_message(
                 chat_id=me,
                 text=text_out,
@@ -1787,7 +1866,6 @@ async def business_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         old = business_message_cache.get((connection_id, chat_id, msg.message_id))
         if old:
             try:
-                # Используем HTML и blockquote для "Было" и "Стало"
                 text_out = (
                     "✏️ <b>Сообщение изменено</b>\n\n"
                     f"👤 <i>{html.escape(old['author'])}</i>\n\n"
@@ -1803,7 +1881,6 @@ async def business_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -
                 )
             except Exception as e:
                 logging.exception("Не удалось отправить уведомление об изменении: %s", e)
-        # Обновляем кэш
         business_message_cache[(connection_id, chat_id, msg.message_id)] = {
             "author": msg.from_user.full_name or str(msg.from_user.id),
             "text": msg.text or msg.caption or "[медиа]",
@@ -1812,6 +1889,7 @@ async def business_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -
 
     # Сохраняем чат и кэшируем сообщение собеседника
     if not from_owner and msg.from_user:
+        track_activity(msg.from_user)
         business_chats.setdefault(connection_id, {})[chat_id] = (
             msg.from_user.full_name or str(chat_id))
         save_state()
@@ -1819,13 +1897,11 @@ async def business_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -
             "author": msg.from_user.full_name or str(msg.from_user.id),
             "text": msg.text or msg.caption or "[медиа]",
         }
-        # Ограничиваем размер кэша, чтобы не рос бесконечно
         if len(business_message_cache) > 2000:
             for k in list(business_message_cache.keys())[:500]:
                 business_message_cache.pop(k, None)
 
     if from_owner:
-        # ===== Снос аккаунта — весь процесс в бизнес-чате =====
         if text in ("снос", "снос аккаунта"):
             kb = InlineKeyboardMarkup([
                 [btn("✅ Подтвердить", callback_data="snos:yes", style="danger"),
@@ -2074,12 +2150,13 @@ async def normal_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         known_users.setdefault(msg.chat.id, {})[
             msg.from_user.username.lower()] = msg.from_user.id
 
+    track_activity(msg.from_user)
+
     if msg.chat.type == "private":
         handled = await biz_handle_text(update, context)
         if handled:
             return
 
-        # Триггер "снос" в личке с ботом
         if msg.text:
             text_stripped = msg.text.strip().lower()
             if text_stripped in ("снос", "снос аккаунта"):
@@ -2181,6 +2258,7 @@ async def normal_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 
     handlers = {
         "/start": start, "/help": start, "/menu": start,
+        "/online": online_cmd,
         "/mute": group_mute, "/tmute": tmute, "/unmute": group_unmute,
         "/ban": group_ban, "/kick": group_kick, "/unban": group_unban,
         "/warn": group_warn, "/unwarn": group_unwarn, "/warns": group_warns,
