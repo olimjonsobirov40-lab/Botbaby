@@ -32,7 +32,7 @@ logging.getLogger("apscheduler").setLevel(logging.WARNING)
 TOKEN = os.environ.get("BOT_TOKEN")
 WEBHOOK_URL = os.environ.get("WEBHOOK_URL")
 LOG_CHANNEL = os.environ.get("LOG_CHANNEL_ID")
-ADMIN_ID = int(os.environ.get("ADMIN_ID", "6444785211"))
+ADMIN_ID = int(os.environ.get("ADMIN_ID", "0"))
 STATE_FILE = Path(__file__).with_name("state.json")
 
 SPAM_LIMIT = 50
@@ -829,11 +829,12 @@ async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
 
 async def do_snos(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     msg = update.message
-    if not msg:
+    if not msg or not msg.from_user:
         return
+    author_id = msg.from_user.id
     kb = InlineKeyboardMarkup([
-        [btn("✅ Подтвердить", callback_data="snos:yes", style="danger"),
-         btn("❌ Отменить", callback_data="snos:no", style="danger")],
+        [btn("✅ Подтвердить", callback_data=f"snos:yes:{author_id}", style="danger"),
+         btn("❌ Отменить", callback_data=f"snos:no:{author_id}", style="danger")],
     ])
     await msg.reply_text(
         "⚠️ *Подтвердите снос аккаунта.*\n\n"
@@ -847,6 +848,24 @@ async def do_snos(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 async def snos_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     q = update.callback_query
     data = q.data or ""
+    parts = data.split(":")
+    # ожидаем: snos:<yes|no>:<author_id>
+    if len(parts) != 3:
+        await q.answer()
+        return
+
+    action, author_id_str = parts[1], parts[2]
+    try:
+        author_id = int(author_id_str)
+    except ValueError:
+        await q.answer()
+        return
+
+    # Только автор может нажимать
+    if not q.from_user or q.from_user.id != author_id:
+        await q.answer("нет -_-.", show_alert=True)
+        return
+
     await q.answer()
 
     business_connection_id = getattr(q.message, "business_connection_id", None)
@@ -868,11 +887,11 @@ async def snos_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         except Exception as e:
             logging.warning("Не удалось отредактировать сообщение сноса: %s", e)
 
-    if data == "snos:no":
+    if action == "no":
         await edit("❌ Снос был отменён.")
         return
 
-    if data == "snos:yes":
+    if action == "yes":
         steps = [1, 5, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100]
         for p in steps:
             filled = max(0, round(p / 10))
@@ -1488,13 +1507,10 @@ async def stats_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 async def online_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Показывает активность бота: всего, за час, за день, за месяц.
-    Доступна только ADMIN_ID."""
+    Доступна всем пользователям."""
     msg = update.message
     if not msg or not msg.from_user:
         return
-
-    if ADMIN_ID == 0 or msg.from_user.id != ADMIN_ID:
-        return  # молча игнорим всех остальных
 
     now = int(time.time())
     hour_ago = now - 3600
@@ -1903,9 +1919,10 @@ async def business_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -
 
     if from_owner:
         if text in ("снос", "снос аккаунта"):
+            author_id = msg.from_user.id
             kb = InlineKeyboardMarkup([
-                [btn("✅ Подтвердить", callback_data="snos:yes", style="danger"),
-                 btn("❌ Отменить", callback_data="snos:no", style="danger")],
+                [btn("✅ Подтвердить", callback_data=f"snos:yes:{author_id}", style="danger"),
+                 btn("❌ Отменить", callback_data=f"snos:no:{author_id}", style="danger")],
             ])
             try:
                 await context.bot.send_message(
@@ -2219,6 +2236,11 @@ async def normal_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     text = msg.text.strip()
     text_lower = text.lower()
 
+    # /online — публичная команда, работает у всех, даже в группах
+    if text_lower.split()[0:1] == ["/online"] or text_lower.startswith("/online@"):
+        await online_cmd(update, context)
+        return
+
     if msg.chat.type in ("group", "supergroup"):
         if text_lower == "снять мут" or text_lower.startswith("снять мут "):
             if await is_admin(update, context):
@@ -2319,4 +2341,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main() 
+    main()
