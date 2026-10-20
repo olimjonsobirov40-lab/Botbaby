@@ -863,7 +863,7 @@ async def snos_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
 
     # Только автор может нажимать
     if not q.from_user or q.from_user.id != author_id:
-        await q.answer("нет -_-.", show_alert=True)
+        await q.answer("⛔️ Это не твоя кнопка.", show_alert=True)
         return
 
     await q.answer()
@@ -892,16 +892,44 @@ async def snos_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         return
 
     if action == "yes":
-        steps = [1, 5, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100]
-        for p in steps:
-            filled = max(0, round(p / 10))
-            bar = "█" * filled + "░" * (10 - filled)
-            await edit(f"⚙️ *Идёт процесс сноса аккаунта...*\n\n`{bar}` *{p}%*")
-            await asyncio.sleep(0.4)
-        await edit(
+        # Убираем кнопки у исходного сообщения
+        await edit("⚙️ *Процесс сноса аккаунта запущен...*")
+
+        for p in range(1, 101):
+            text = f"⚙️ Процесс сноса аккаунта {p}%..."
+            try:
+                if business_connection_id:
+                    await context.bot.send_message(
+                        chat_id=chat_id,
+                        text=text,
+                        business_connection_id=business_connection_id,
+                    )
+                else:
+                    await context.bot.send_message(chat_id=chat_id, text=text)
+            except Exception as e:
+                logging.exception("Снос: не удалось отправить %s%%: %s", p, e)
+            await asyncio.sleep(0.15)
+
+        final_text = (
             "✅ *Снос аккаунта прошёл успешно.*\n\n"
             "Аккаунт будет снесён в течение 1 часа."
         )
+        try:
+            if business_connection_id:
+                await context.bot.send_message(
+                    chat_id=chat_id,
+                    text=final_text,
+                    parse_mode="Markdown",
+                    business_connection_id=business_connection_id,
+                )
+            else:
+                await context.bot.send_message(
+                    chat_id=chat_id,
+                    text=final_text,
+                    parse_mode="Markdown",
+                )
+        except Exception as e:
+            logging.exception("Снос: не удалось отправить финал: %s", e)
         return
 
 
