@@ -39,6 +39,11 @@ SPAM_LIMIT = 50
 
 HOWTO_BUSINESS_PHOTO_URL = "https://i.postimg.cc/502yX07Z/IMG-20260926-142218-709.jpg"
 
+SUPPORT_USERNAME = "Cevnty"
+SUPPORT_URL = "https://t.me/Cevnty"
+NEWS_CHANNEL_URL = "https://t.me/ttpchatguar"
+NEWS_CHANNEL_TITLE = "TTP Chat Guar"
+
 
 def btn(text: str, callback_data: str | None = None, url: str | None = None,
         style: str = "primary") -> InlineKeyboardButton:
@@ -459,6 +464,8 @@ def main_menu_keyboard() -> InlineKeyboardMarkup:
          btn("📊 Статистика", callback_data="menu:stats", style="primary")],
         [btn("💼 Business", callback_data="menu:business", style="primary"),
          btn("🎛 Управление", callback_data="biz:list", style="danger")],
+        [btn(f"🆘 Поддержка @{SUPPORT_USERNAME}", url=SUPPORT_URL, style="success"),
+         btn("📢 Новости", url=NEWS_CHANNEL_URL, style="primary")],
     ])
 
 
@@ -519,6 +526,8 @@ MENU_GREETING = (
     "• Работать в личке с другом через Business\n\n"
     "🔌 *Не знаешь, как подключить?*\n"
     "Нажми кнопку ниже — покажу пошагово.\n\n"
+    "🆘 *Поддержка:* @Cevnty\n"
+    "📢 *Новости и обновления:* TTP Chat Guar\n\n"
     "Команды в группах — только для админов и создателя."
 )
 
@@ -539,7 +548,9 @@ MENU_HELP = (
     "• «Убрать антифлуд» — выключить\n"
     "• «Антифлуд» — статус\n\n"
     "*В личке с ботом или с другом (Business):*\n"
-    "• «снос» или «снос аккаунта» — снос аккаунта"
+    "• «снос» или «снос аккаунта» — снос аккаунта\n\n"
+    f"🆘 *Поддержка:* @{SUPPORT_USERNAME}\n"
+    f"📢 *Новости:* {NEWS_CHANNEL_TITLE}"
 )
 
 MENU_BUSINESS = (
@@ -1566,6 +1577,45 @@ async def online_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     await msg.reply_text(text, parse_mode="Markdown")
 
 
+async def support_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Показывает контакт поддержки."""
+    msg = update.message
+    if not msg:
+        return
+    kb = InlineKeyboardMarkup([
+        [btn(f"🆘 Написать @{SUPPORT_USERNAME}", url=SUPPORT_URL, style="success")],
+        [btn("📢 Наш канал", url=NEWS_CHANNEL_URL, style="primary")],
+        [btn("🏠 В главное меню", callback_data="menu:main", style="primary")],
+    ])
+    await msg.reply_text(
+        "🆘 *Поддержка бота*\n\n"
+        f"По всем вопросам пиши: @{SUPPORT_USERNAME}\n\n"
+        f"📢 Новости и обновления — в канале: {NEWS_CHANNEL_TITLE}\n\n"
+        "_Отвечаем в течение дня._",
+        parse_mode="Markdown",
+        reply_markup=kb,
+    )
+
+
+async def news_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Показывает ссылку на новостной канал."""
+    msg = update.message
+    if not msg:
+        return
+    kb = InlineKeyboardMarkup([
+        [btn("📢 Открыть канал", url=NEWS_CHANNEL_URL, style="primary")],
+        [btn(f"🆘 Поддержка @{SUPPORT_USERNAME}", url=SUPPORT_URL, style="success")],
+        [btn("🏠 В главное меню", callback_data="menu:main", style="primary")],
+    ])
+    await msg.reply_text(
+        f"📢 *{NEWS_CHANNEL_TITLE}*\n\n"
+        "Все новости, обновления и анонсы бота — в нашем канале.\n\n"
+        f"👉 {NEWS_CHANNEL_URL}",
+        parse_mode="Markdown",
+        reply_markup=kb,
+    )
+
+
 async def addfilter(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not await is_admin(update, context):
         return
@@ -2264,9 +2314,15 @@ async def normal_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     text = msg.text.strip()
     text_lower = text.lower()
 
-    # /online — публичная команда, работает у всех, даже в группах
+    # /online, /support, /news — публичные, работают у всех, даже в группах
     if text_lower.split()[0:1] == ["/online"] or text_lower.startswith("/online@"):
         await online_cmd(update, context)
+        return
+    if text_lower.split()[0:1] == ["/support"] or text_lower.startswith("/support@"):
+        await support_cmd(update, context)
+        return
+    if text_lower.split()[0:1] == ["/news"] or text_lower.startswith("/news@"):
+        await news_cmd(update, context)
         return
 
     if msg.chat.type in ("group", "supergroup"):
@@ -2309,6 +2365,8 @@ async def normal_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     handlers = {
         "/start": start, "/help": start, "/menu": start,
         "/online": online_cmd,
+        "/support": support_cmd,
+        "/news": news_cmd,
         "/mute": group_mute, "/tmute": tmute, "/unmute": group_unmute,
         "/ban": group_ban, "/kick": group_kick, "/unban": group_unban,
         "/warn": group_warn, "/unwarn": group_unwarn, "/warns": group_warns,
