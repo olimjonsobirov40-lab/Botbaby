@@ -74,8 +74,6 @@ pending_action: dict[int, dict] = {}
 business_message_cache: dict[tuple[str, int, int], dict] = {}
 
 # Активность пользователей для /online
-# user_id -> {"first_seen": ts, "last_seen": ts, "msg_count": int,
-#             "username": str, "first_name": str, "last_name": str}
 user_activity: dict[int, dict] = {}
 
 antiflood_settings: dict[int, dict] = {}
@@ -235,7 +233,6 @@ def format_duration(sec: int) -> str:
 
 
 def track_activity(user) -> None:
-    """Обновляет user_activity. Вызывать на каждое сообщение от юзера."""
     if not user or user.is_bot:
         return
     now = int(time.time())
@@ -860,7 +857,6 @@ async def snos_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     q = update.callback_query
     data = q.data or ""
     parts = data.split(":")
-    # ожидаем: snos:<yes|no>:<author_id>
     if len(parts) != 3:
         await q.answer()
         return
@@ -872,7 +868,6 @@ async def snos_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         await q.answer()
         return
 
-    # Только автор может нажимать
     if not q.from_user or q.from_user.id != author_id:
         await q.answer("⛔️ Это не твоя кнопка.", show_alert=True)
         return
@@ -903,7 +898,6 @@ async def snos_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         return
 
     if action == "yes":
-        # Убираем кнопки у исходного сообщения
         await edit("⚙️ *Процесс сноса аккаунта запущен...*")
 
         for p in range(1, 101):
@@ -975,6 +969,10 @@ def biz_chat_keyboard(connection_id: str, chat_id: int) -> InlineKeyboardMarkup:
 
     unmute_style = "success" if any_mute else "danger"
 
+    afl_on = connection_id in antiflood_business
+    afl_text = "🌊 Антифлуд ✅" if afl_on else "🌊 Антифлуд"
+    afl_style = "success" if afl_on else "primary"
+
     return InlineKeyboardMarkup([
         [btn(time_5m_text,
              callback_data=f"biz:mute:{cid_short}:{chat_id}:5m",
@@ -990,6 +988,12 @@ def biz_chat_keyboard(connection_id: str, chat_id: int) -> InlineKeyboardMarkup:
              style=unmute_style)],
         [btn("📨 Спам",
              callback_data=f"biz:spam:{cid_short}:{chat_id}",
+             style="danger"),
+         btn(afl_text,
+             callback_data=f"biz:antiflood:{cid_short}:{chat_id}",
+             style=afl_style)],
+        [btn("⚙️ Снос",
+             callback_data=f"biz:snos:{cid_short}:{chat_id}",
              style="danger")],
         [btn("⬅️ К списку", callback_data="biz:list", style="danger")],
     ])
@@ -1152,6 +1156,73 @@ async def biz_handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
             f"Максимум: {SPAM_LIMIT}",
             parse_mode="Markdown",
             reply_markup=cancel_kb)
+        return
+
+    if data.startswith("biz:antiflood:"):
+        await q.answer()
+        parts = data.split(":")
+        if len(parts) != 4:
+            return
+        _, _, short, chat_id_str = parts
+        connection_id = find_connection_by_short(user.id, short)
+        if not connection_id:
+            return
+        chat_id = int(chat_id_str)
+
+        if connection_id in antiflood_business:
+            antiflood_business.pop(connection_id, None)
+            save_state()
+            name = business_chats.get(connection_id, {}).get(chat_id, str(chat_id))
+            await q.edit_message_text(
+                f"🌊 Антифлуд для *{name}* выключен.",
+                parse_mode="Markdown",
+                reply_markup=biz_chat_keyboard(connection_id, chat_id))
+        else:
+            antiflood_business[connection_id] = dict(ANTIFLOOD_BUSINESS_DEFAULT)
+            save_state()
+            d = ANTIFLOOD_BUSINESS_DEFAULT
+            name = business_chats.get(connection_id, {}).get(chat_id, str(chat_id))
+            await q.edit_message_text(
+                f"🌊 Антифлуд для *{name}* включён.\n"
+                f"Лимит: {d['limit']} сообщ. / {d['window']} сек.\n"
+                f"Мут: {format_duration(d['mute_seconds'])}\n\n"
+                f"_Настроить: `.antiflood 20 15 5m` в чате._",
+                parse_mode="Markdown",
+                reply_markup=biz_chat_keyboard(connection_id, chat_id))
+        return
+
+    if data.startswith("biz:snos:"):
+        await q.answer()
+        parts = data.split(":")
+        if len(parts) != 4:
+            return
+        _, _, short, chat_id_str = parts
+        connection_id = find_connection_by_short(user.id, short)
+        if not connection_id:
+            return
+        chat_id = int(chat_id_str)
+
+        author_id = user.id
+        kb = InlineKeyboardMarkup([
+            [btn("✅ Подтвердить",
+                 callback_data=f"snos:yes:{author_id}",
+                 style="danger"),
+             btn("❌ Отменить",
+                 callback_data=f"snos:no:{author_id}",
+                 style="danger")],
+        ])
+        try:
+            await context.bot.send_message(
+                chat_id=chat_id,
+                text="⚠️ *Подтвердите снос аккаунта.*\n\n"
+                     "Это действие нельзя отменить!\n"
+                     "Нажми «✅ Подтвердить» для продолжения.",
+                parse_mode="Markdown",
+                business_connection_id=connection_id,
+                reply_markup=kb,
+            )
+        except Exception as e:
+            logging.exception("Не удалось отправить подтверждение сноса: %s", e)
         return
 
 
@@ -1545,8 +1616,6 @@ async def stats_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def online_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Показывает активность бота: всего, за час, за день, за месяц.
-    Доступна всем пользователям."""
     msg = update.message
     if not msg or not msg.from_user:
         return
@@ -1578,7 +1647,6 @@ async def online_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
 
 
 async def support_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Показывает контакт поддержки."""
     msg = update.message
     if not msg:
         return
@@ -1598,7 +1666,6 @@ async def support_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 
 
 async def news_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Показывает ссылку на новостной канал."""
     msg = update.message
     if not msg:
         return
@@ -1890,7 +1957,6 @@ async def business_spam(update: Update, context: ContextTypes.DEFAULT_TYPE,
 
 
 async def business_deleted_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Уведомляет владельца, когда собеседник удаляет сообщения."""
     deleted = update.deleted_business_messages
     if not deleted:
         return
@@ -1955,7 +2021,6 @@ async def business_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     parts = text.split()
     command = parts[0] if parts else ""
 
-    # --- Уведомление об изменении сообщения собеседника ---
     if update.edited_business_message and not from_owner:
         old = business_message_cache.get((connection_id, chat_id, msg.message_id))
         if old:
@@ -1981,7 +2046,6 @@ async def business_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         }
         return
 
-    # Сохраняем чат и кэшируем сообщение собеседника
     if not from_owner and msg.from_user:
         track_activity(msg.from_user)
         business_chats.setdefault(connection_id, {})[chat_id] = (
@@ -2314,7 +2378,6 @@ async def normal_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     text = msg.text.strip()
     text_lower = text.lower()
 
-    # /online, /support, /news — публичные, работают у всех, даже в группах
     if text_lower.split()[0:1] == ["/online"] or text_lower.startswith("/online@"):
         await online_cmd(update, context)
         return
@@ -2393,7 +2456,6 @@ def main() -> None:
 
     app = Application.builder().token(TOKEN).build()
 
-    # ВАЖНО: бизнес-обработчики в group=1, удаление в group=2, обычное в group=3
     app.add_handler(TypeHandler(Update, business_handler), group=1)
     app.add_handler(BusinessMessagesDeletedHandler(business_deleted_handler), group=2)
     app.add_handler(TypeHandler(Update, normal_handler), group=3)
