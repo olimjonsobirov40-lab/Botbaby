@@ -85,6 +85,129 @@ rules_text: dict[int, str] = {}
 schedules: dict[int, list[dict]] = defaultdict(list)
 autoreplies: dict[str, list[dict]] = defaultdict(list)
 
+# 🎬 Анимации: имя -> {title, frames, delay, mono?, caption?}
+ANIMATIONS: dict[str, dict] = {
+    "лю": {
+        "title": "Большое сердце",
+        "delay": 0.5,
+        "mono": True,
+        "caption": "Я люблю тебя💗",
+        "frames": [
+            "💗",
+            "💗💗",
+            "💗💗💗",
+            "  💗💗💗  ",
+            "   💗💗💗   ",
+            "    💗💗💗    ",
+            "     💗   💗     ",
+            "    💗💗   💗💗    ",
+            "   💗💗💗   💗💗💗   ",
+            "  💗💗💗💗   💗💗💗💗  ",
+            " 💗💗💗💗💗   💗💗💗💗💗 ",
+            "💗💗💗💗💗💗   💗💗💗💗💗💗",
+            "💗💗💗💗💗💗💗 💗💗💗💗💗💗💗",
+            "💗💗💗💗💗💗💗💗💗💗💗💗💗💗💗",
+            " 💗💗💗💗💗💗💗💗💗💗💗💗💗 ",
+            "  💗💗💗💗💗💗💗💗💗💗💗  ",
+            "   💗💗💗💗💗💗💗💗💗   ",
+            "    💗💗💗💗💗💗💗    ",
+            "     💗💗💗💗💗     ",
+            "      💗💗💗      ",
+            "       💗       ",
+            "💗💗💗💗💗💗💗💗💗💗💗\n"
+            "💗💗💗💗💗💗💗💗💗💗💗\n"
+            "💗💗💗💗💗💗💗💗💗💗💗\n"
+            " 💗💗💗💗💗💗💗💗💗 \n"
+            "  💗💗💗💗💗💗💗  \n"
+            "   💗💗💗💗💗   \n"
+            "    💗💗💗    \n"
+            "     💗     ",
+        ],
+    },
+    "огонь": {
+        "title": "Огонь",
+        "delay": 0.35,
+        "frames": [
+            "🔥",
+            "🔥🔥",
+            "🔥🔥🔥",
+            "🔥🔥🔥🔥",
+            "🔥🔥🔥🔥🔥",
+            "🔥🔥🔥🔥🔥🔥",
+            "🔥🔥🔥🔥🔥🔥🔥",
+            "🔥🔥🔥🔥🔥🔥🔥🔥",
+            "🔥🔥🔥🔥🔥🔥🔥🔥🔥",
+        ],
+    },
+    "звезда": {
+        "title": "Звезда",
+        "delay": 0.4,
+        "frames": [
+            "⭐",
+            "✨⭐",
+            "✨✨⭐",
+            "✨✨✨⭐",
+            "🌟✨✨✨⭐",
+            "🌟✨✨✨✨⭐",
+            "💫🌟✨✨✨✨⭐",
+            "💫🌟✨✨✨✨✨⭐",
+            "💫🌟✨✨✨✨✨✨⭐",
+        ],
+    },
+    "дождь": {
+        "title": "Дождь",
+        "delay": 0.35,
+        "frames": [
+            "🌧️",
+            "🌧️💧",
+            "🌧️💧💧",
+            "🌧️💧💧💧",
+            "🌧️💧💧💧💧",
+            "🌧️💧💧💧💧💧",
+            "🌧️💧💧💧💧💧💧",
+            "🌧️💧💧💧💧💧💧💧",
+        ],
+    },
+    "сердце": {
+        "title": "Радужное сердце",
+        "delay": 0.25,
+        "frames": [
+            "❤️",
+            "❤️❤️",
+            "❤️❤️❤️",
+            "❤️❤️❤️❤️",
+            "❤️❤️❤️❤️❤️",
+            "🧡❤️❤️❤️❤️",
+            "🧡🧡❤️❤️❤️",
+            "💛🧡🧡❤️❤️",
+            "💚💛🧡🧡❤️",
+            "💙💚💛🧡🧡",
+            "💜💙💚💛🧡",
+            "🖤💜💙💚💛",
+            "🤍🖤💜💙💚",
+            "🤍🤍🖤💜💙",
+            "🤍🤍🤍🖤💜",
+            "🤍🤍🤍🤍🖤",
+            "🤍🤍🤍🤍🤍",
+        ],
+    },
+    "праздник": {
+        "title": "Праздник",
+        "delay": 0.4,
+        "caption": "🎉 С праздником!",
+        "frames": [
+            "🎉",
+            "🎉🎊",
+            "🎉🎊🎈",
+            "🎉🎊🎈🎁",
+            "🎉🎊🎈🎁🥳",
+            "🎉🎊🎈🎁🥳✨",
+            "🎉🎊🎈🎁🥳✨🎂",
+            "🎉🎊🎈🎁🥳✨🎂💫",
+        ],
+    },
+}
+
 stats: dict[str, int] = {
     "mutes": 0, "bans": 0, "kicks": 0, "warns": 0,
     "deleted": 0, "business_deleted": 0, "antiflood_triggers": 0,
@@ -96,11 +219,6 @@ _last_auto_unmute_ts = 0.0
 
 
 def extract_media_info(msg) -> tuple[str, str | None]:
-    """
-    Возвращает (тип, file_id).
-    Тип: 'text' | 'photo' | 'video' | 'video_note' | 'voice'
-          | 'audio' | 'document' | 'sticker' | 'animation' | 'other'
-    """
     if msg.text:
         return ("text", None)
     if msg.photo:
@@ -549,7 +667,8 @@ def business_commands_keyboard() -> InlineKeyboardMarkup:
         [btn("📜 .businesslist", callback_data="cmd:blist", style="primary")],
         [btn("💬 .autoreply", callback_data="cmd:bautoreply", style="primary"),
          btn("🌊 .antiflood", callback_data="cmd:bantiflood", style="primary")],
-        [btn("📨 .spam", callback_data="cmd:spam", style="primary")],
+        [btn("📨 .spam", callback_data="cmd:spam", style="primary"),
+         btn("🎬 Анимации", callback_data="menu:animations", style="success")],
         [btn("⬅️ Назад", callback_data="menu:commands", style="primary")],
     ])
 
@@ -597,6 +716,7 @@ MENU_BUSINESS = (
     "• `.unmute` — снять\n"
     "• `.spam 50 привет` — спам\n"
     "• `.autoreply привет = Привет!`\n"
+    "• `.лю` — анимация большого сердца\n"
     "• `снос` или `снос аккаунта` — снос аккаунта\n\n"
     "Или через кнопку *🎛 Управление* в боте."
 )
@@ -646,6 +766,17 @@ COMMAND_DETAILS = {
         "*Только для личных чатов.*\n\n"
         "`.spam <кол-во> <текст>`\n"
         f"Максимум: {SPAM_LIMIT}"
+    ),
+    "animations": (
+        "*🎬 Анимации*\n\n"
+        "Пиши в Business-чате:\n"
+        "• `.лю` — большое сердце из 💗\n"
+        "• `.огонь` — огонь\n"
+        "• `.звезда` — звезда\n"
+        "• `.дождь` — дождь\n"
+        "• `.сердце` — радужное сердце\n"
+        "• `.праздник` — праздник\n\n"
+        "Или `.анимация <имя>` — список и запуск."
     ),
 }
 
@@ -837,10 +968,23 @@ async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         await q.edit_message_text("*💬 Команды для личных чатов*\n\nНажми:",
             parse_mode="Markdown", reply_markup=business_commands_keyboard())
         return
+    if data == "menu:animations":
+        lines = ["*🎬 Анимации*\n\n", "Пиши в Business-чате:\n\n"]
+        for key, a in ANIMATIONS.items():
+            lines.append(f"• `.{key}` — {a['title']}\n")
+        lines.append("\nИли: `.анимация <имя>`\n")
+        lines.append("_Пример:_ `.лю` — большое сердце из 💗\n")
+        back = InlineKeyboardMarkup([
+            [btn("⬅️ К командам Business", callback_data="menu:cmd_business", style="primary")],
+            [btn("🏠 В главное меню", callback_data="menu:main", style="primary")],
+        ])
+        await q.edit_message_text(
+            "".join(lines), parse_mode="Markdown", reply_markup=back)
+        return
     if data.startswith("cmd:"):
         key = data.split(":", 1)[1]
         text = COMMAND_DETAILS.get(key, "Информация недоступна.")
-        back_to = "menu:cmd_business" if key.startswith("b") or key == "spam" else "menu:cmd_group"
+        back_to = "menu:cmd_business" if key.startswith("b") or key in ("spam", "animations") else "menu:cmd_group"
         back = InlineKeyboardMarkup([
             [btn("⬅️ К списку", callback_data=back_to, style="primary")],
             [btn("🏠 В главное меню", callback_data="menu:main", style="primary")],
@@ -1996,6 +2140,99 @@ async def business_spam(update: Update, context: ContextTypes.DEFAULT_TYPE,
     logging.info("Business-спам %s: %s/%s", chat_id, sent, count)
 
 
+async def business_animation(update: Update, context: ContextTypes.DEFAULT_TYPE,
+                             connection_id: str, chat_id: int,
+                             name: str) -> None:
+    """Запускает анимацию по имени в Business-чате."""
+    anim = ANIMATIONS.get(name)
+    if not anim:
+        available = ", ".join(". " + k for k in ANIMATIONS)
+        await context.bot.send_message(
+            chat_id=chat_id,
+            text=f"❌ Анимация «{name}» не найдена.\n"
+                 f"Доступные: {available}",
+            business_connection_id=connection_id)
+        return
+
+    frames = anim["frames"]
+    delay = anim.get("delay", 0.4)
+    mono = anim.get("mono", False)
+    caption = anim.get("caption")
+
+    def render(frame: str, is_last: bool) -> tuple[str, str | None]:
+        body = f"<pre>{frame}</pre>" if mono else frame
+        if is_last and caption:
+            return (f"{body}\n\n{caption}", "HTML")
+        return (body, "HTML" if mono else None)
+
+    first_text, first_mode = render(frames[0], False)
+    try:
+        sent = await context.bot.send_message(
+            chat_id=chat_id,
+            text=first_text,
+            parse_mode=first_mode,
+            business_connection_id=connection_id,
+        )
+    except Exception as e:
+        logging.exception("Анимация: не удалось отправить первый кадр: %s", e)
+        return
+
+    for i, frame in enumerate(frames[1:], start=1):
+        await asyncio.sleep(delay)
+        is_last = (i == len(frames) - 1)
+        text_out, mode_out = render(frame, is_last)
+        try:
+            await context.bot.edit_message_text(
+                chat_id=chat_id,
+                message_id=sent.message_id,
+                text=text_out,
+                parse_mode=mode_out,
+                business_connection_id=connection_id,
+            )
+        except Exception as e:
+            logging.warning("Анимация «%s»: кадр %s не обновлён: %s", name, i, e)
+            break
+
+    final_text, final_mode = render(frames[-1], True)
+    try:
+        await context.bot.edit_message_text(
+            chat_id=chat_id,
+            message_id=sent.message_id,
+            text=final_text,
+            parse_mode=final_mode,
+            business_connection_id=connection_id,
+        )
+    except Exception:
+        pass
+
+
+async def business_animation_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE,
+                                 connection_id: str, chat_id: int) -> None:
+    """Обработчик `.анимация [имя]` и `.лю`, `.огонь` и т.д."""
+    msg = update.business_message
+    raw = (msg.text or "").strip()
+    parts = raw.split()
+
+    if parts[0].lower() in (".анимация", ".anim", "/анимация", "/anim"):
+        if len(parts) < 2:
+            lines = ["🎬 *Доступные анимации:*\n"]
+            for key, a in ANIMATIONS.items():
+                lines.append(f"• `.{key}` — {a['title']}")
+            await context.bot.send_message(
+                chat_id=chat_id,
+                text="\n".join(lines),
+                parse_mode="Markdown",
+                business_connection_id=connection_id)
+            return
+        name = parts[1].lower().lstrip(".")
+        await business_animation(update, context, connection_id, chat_id, name)
+        return
+
+    name = parts[0].lower().lstrip(".")
+    if name in ANIMATIONS:
+        await business_animation(update, context, connection_id, chat_id, name)
+
+
 async def business_deleted_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     deleted = update.deleted_business_messages
     if not deleted:
@@ -2012,6 +2249,13 @@ async def business_deleted_handler(update: Update, context: ContextTypes.DEFAULT
 
     for msg_id in deleted.message_ids:
         cached = business_message_cache.pop((connection_id, chat_id, msg_id), None)
+
+        # 🔇 Если собеседник в муте — не присылаем уведомление об удалении
+        if (connection_id, chat_id) in muted_business:
+            logging.info(
+                "Пропущено удаление: чат %s в муте (id=%s)", chat_id, msg_id)
+            continue
+
         if not cached:
             logging.info("Кэш не найден для удалённого message_id=%s", msg_id)
             continue
@@ -2120,7 +2364,7 @@ async def business_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         if old:
             try:
                 old_display = old.get("text") or f"[{old.get('media_type', 'медиа')}]"
-                new_media_type, new_file_id = extract_media_info(msg)
+                new_media_type, _ = extract_media_info(msg)
                 new_display = msg.text or msg.caption or f"[{new_media_type}]"
 
                 text_out = (
@@ -2241,6 +2485,18 @@ async def business_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -
 
         if command in {".antiflood", "/antiflood"}:
             await business_antiflood_cmd(update, context, connection_id, chat_id)
+            try:
+                await context.bot.delete_business_messages(
+                    business_connection_id=connection_id,
+                    message_ids=[msg.message_id])
+            except Exception:
+                pass
+            return
+
+        # 🎬 Анимации — .анимация, .anim, .лю, .огонь и т.д.
+        if command in (".анимация", ".anim", "/анимация", "/anim") or \
+           command.lstrip(".").lstrip("/") in ANIMATIONS:
+            await business_animation_cmd(update, context, connection_id, chat_id)
             try:
                 await context.bot.delete_business_messages(
                     business_connection_id=connection_id,
@@ -2595,4 +2851,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main() 
+    main()
