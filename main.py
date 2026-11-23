@@ -70,10 +70,8 @@ member_cache: dict[tuple[int, int], str] = {}
 business_chats: dict[str, dict[int, str]] = {}
 pending_action: dict[int, dict] = {}
 
-# Кэш бизнес-сообщений: (conn_id, chat_id, msg_id) -> {author, author_id, text, media_type, file_id}
 business_message_cache: dict[tuple[str, int, int], dict] = {}
 
-# Активность пользователей для /online
 user_activity: dict[int, dict] = {}
 
 antiflood_settings: dict[int, dict] = {}
@@ -85,128 +83,11 @@ rules_text: dict[int, str] = {}
 schedules: dict[int, list[dict]] = defaultdict(list)
 autoreplies: dict[str, list[dict]] = defaultdict(list)
 
-# 🎬 Анимации: имя -> {title, frames, delay, mono?, caption?}
-ANIMATIONS: dict[str, dict] = {
-    "лю": {
-        "title": "Большое сердце",
-        "delay": 0.5,
-        "mono": True,
-        "caption": "Я люблю тебя💗",
-        "frames": [
-            "💗",
-            "💗💗",
-            "💗💗💗",
-            "  💗💗💗  ",
-            "   💗💗💗   ",
-            "    💗💗💗    ",
-            "     💗   💗     ",
-            "    💗💗   💗💗    ",
-            "   💗💗💗   💗💗💗   ",
-            "  💗💗💗💗   💗💗💗💗  ",
-            " 💗💗💗💗💗   💗💗💗💗💗 ",
-            "💗💗💗💗💗💗   💗💗💗💗💗💗",
-            "💗💗💗💗💗💗💗 💗💗💗💗💗💗💗",
-            "💗💗💗💗💗💗💗💗💗💗💗💗💗💗💗",
-            " 💗💗💗💗💗💗💗💗💗💗💗💗💗 ",
-            "  💗💗💗💗💗💗💗💗💗💗💗  ",
-            "   💗💗💗💗💗💗💗💗💗   ",
-            "    💗💗💗💗💗💗💗    ",
-            "     💗💗💗💗💗     ",
-            "      💗💗💗      ",
-            "       💗       ",
-            "💗💗💗💗💗💗💗💗💗💗💗\n"
-            "💗💗💗💗💗💗💗💗💗💗💗\n"
-            "💗💗💗💗💗💗💗💗💗💗💗\n"
-            " 💗💗💗💗💗💗💗💗💗 \n"
-            "  💗💗💗💗💗💗💗  \n"
-            "   💗💗💗💗💗   \n"
-            "    💗💗💗    \n"
-            "     💗     ",
-        ],
-    },
-    "огонь": {
-        "title": "Огонь",
-        "delay": 0.35,
-        "frames": [
-            "🔥",
-            "🔥🔥",
-            "🔥🔥🔥",
-            "🔥🔥🔥🔥",
-            "🔥🔥🔥🔥🔥",
-            "🔥🔥🔥🔥🔥🔥",
-            "🔥🔥🔥🔥🔥🔥🔥",
-            "🔥🔥🔥🔥🔥🔥🔥🔥",
-            "🔥🔥🔥🔥🔥🔥🔥🔥🔥",
-        ],
-    },
-    "звезда": {
-        "title": "Звезда",
-        "delay": 0.4,
-        "frames": [
-            "⭐",
-            "✨⭐",
-            "✨✨⭐",
-            "✨✨✨⭐",
-            "🌟✨✨✨⭐",
-            "🌟✨✨✨✨⭐",
-            "💫🌟✨✨✨✨⭐",
-            "💫🌟✨✨✨✨✨⭐",
-            "💫🌟✨✨✨✨✨✨⭐",
-        ],
-    },
-    "дождь": {
-        "title": "Дождь",
-        "delay": 0.35,
-        "frames": [
-            "🌧️",
-            "🌧️💧",
-            "🌧️💧💧",
-            "🌧️💧💧💧",
-            "🌧️💧💧💧💧",
-            "🌧️💧💧💧💧💧",
-            "🌧️💧💧💧💧💧💧",
-            "🌧️💧💧💧💧💧💧💧",
-        ],
-    },
-    "сердце": {
-        "title": "Радужное сердце",
-        "delay": 0.25,
-        "frames": [
-            "❤️",
-            "❤️❤️",
-            "❤️❤️❤️",
-            "❤️❤️❤️❤️",
-            "❤️❤️❤️❤️❤️",
-            "🧡❤️❤️❤️❤️",
-            "🧡🧡❤️❤️❤️",
-            "💛🧡🧡❤️❤️",
-            "💚💛🧡🧡❤️",
-            "💙💚💛🧡🧡",
-            "💜💙💚💛🧡",
-            "🖤💜💙💚💛",
-            "🤍🖤💜💙💚",
-            "🤍🤍🖤💜💙",
-            "🤍🤍🤍🖤💜",
-            "🤍🤍🤍🤍🖤",
-            "🤍🤍🤍🤍🤍",
-        ],
-    },
-    "праздник": {
-        "title": "Праздник",
-        "delay": 0.4,
-        "caption": "🎉 С праздником!",
-        "frames": [
-            "🎉",
-            "🎉🎊",
-            "🎉🎊🎈",
-            "🎉🎊🎈🎁",
-            "🎉🎊🎈🎁🥳",
-            "🎉🎊🎈🎁🥳✨",
-            "🎉🎊🎈🎁🥳✨🎂",
-            "🎉🎊🎈🎁🥳✨🎂💫",
-        ],
-    },
-}
+# 🎮 Крестики-нолики
+ttt_games: dict[tuple, dict] = {}
+TTT_EMPTY = "⬜"
+TTT_X = "❌"
+TTT_O = "⭕"
 
 stats: dict[str, int] = {
     "mutes": 0, "bans": 0, "kicks": 0, "warns": 0,
@@ -251,6 +132,76 @@ MEDIA_TYPE_NAMES_RU = {
     "animation": "гиф",
     "other": "медиа",
 }
+
+
+# ─── 🎮 Крестики-нолики: утилиты ───
+def ttt_new_board() -> list[str]:
+    return [TTT_EMPTY] * 9
+
+
+def ttt_winner(board: list[str]) -> str | None:
+    lines = [
+        (0, 1, 2), (3, 4, 5), (6, 7, 8),
+        (0, 3, 6), (1, 4, 7), (2, 5, 8),
+        (0, 4, 8), (2, 4, 6),
+    ]
+    for a, b, c in lines:
+        if board[a] != TTT_EMPTY and board[a] == board[b] == board[c]:
+            return board[a]
+    return None
+
+
+def ttt_full(board: list[str]) -> bool:
+    return all(c != TTT_EMPTY for c in board)
+
+
+def ttt_board_keyboard(game_id: str, board: list[str],
+                       disabled: bool = False) -> InlineKeyboardMarkup:
+    rows = []
+    for r in range(3):
+        row = []
+        for c in range(3):
+            i = r * 3 + c
+            text = board[i]
+            if disabled or board[i] != TTT_EMPTY:
+                cb = "ttt:noop"
+            else:
+                cb = f"ttt:{game_id}:{i}"
+            row.append(btn(text, callback_data=cb, style="primary"))
+        rows.append(row)
+    return InlineKeyboardMarkup(rows)
+
+
+def ttt_best_move(board: list[str], bot_mark: str) -> int | None:
+    human_mark = TTT_X if bot_mark == TTT_O else TTT_O
+
+    def minimax(b: list[str], is_bot: bool) -> int:
+        w = ttt_winner(b)
+        if w == bot_mark:
+            return 10
+        if w == human_mark:
+            return -10
+        if ttt_full(b):
+            return 0
+        scores = []
+        for i in range(9):
+            if b[i] == TTT_EMPTY:
+                b[i] = bot_mark if is_bot else human_mark
+                scores.append(minimax(b, not is_bot))
+                b[i] = TTT_EMPTY
+        return max(scores) if is_bot else min(scores)
+
+    best_score = -1000
+    best_i = None
+    for i in range(9):
+        if board[i] == TTT_EMPTY:
+            board[i] = bot_mark
+            score = minimax(board, False)
+            board[i] = TTT_EMPTY
+            if score > best_score:
+                best_score = score
+                best_i = i
+    return best_i
 
 
 def load_state() -> None:
@@ -610,6 +561,171 @@ async def track_member_status(update: Update, context: ContextTypes.DEFAULT_TYPE
     member_cache[(cmu.chat.id, cmu.new_chat_member.user.id)] = cmu.new_chat_member.status
 
 
+# ─── 🎮 Крестики-нолики: запуск и обработка ───
+async def ttt_start_duo(context: ContextTypes.DEFAULT_TYPE, msg,
+                        p1_id: int, p1_name: str,
+                        p2_id: int, p2_name: str) -> None:
+    """Создаёт игру двух игроков в чате msg.chat.id."""
+    board = ttt_new_board()
+    game_id = f"{int(time.time() * 1000)}"
+    game = {
+        "board": board,
+        "turn": "X",
+        "p1": p1_id,         # ❌
+        "p2": p2_id,         # ⭕
+        "p1_name": p1_name,
+        "p2_name": p2_name,
+        "finished": False,
+        "chat_id": msg.chat.id,
+    }
+    ttt_games[(msg.chat.id, game_id)] = game
+
+    await msg.reply_text(
+        f"🎮 *Крестики-нолики*\n\n"
+        f"❌ {html.escape(p1_name)} (Игрок 1)\n"
+        f"⭕ {html.escape(p2_name)} (Игрок 2)\n\n"
+        f"Ход: ❌ {html.escape(p1_name)}",
+        parse_mode="Markdown",
+        reply_markup=ttt_board_keyboard(game_id, board),
+    )
+
+
+async def ttt_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    q = update.callback_query
+    data = q.data or ""
+    parts = data.split(":")
+    if len(parts) < 2:
+        await q.answer()
+        return
+
+    if parts[1] == "noop":
+        await q.answer("Занято или игра окончена.", show_alert=False)
+        return
+
+    if len(parts) != 3:
+        await q.answer()
+        return
+
+    game_id = parts[1]
+    try:
+        idx = int(parts[2])
+    except ValueError:
+        await q.answer()
+        return
+
+    chat_id = q.message.chat.id
+    key = (chat_id, game_id)
+    game = ttt_games.get(key)
+
+    if not game:
+        await q.answer("Игра не найдена или устарела.", show_alert=True)
+        return
+    if game["finished"]:
+        await q.answer("Игра уже окончена.", show_alert=True)
+        return
+
+    board = game["board"]
+    if board[idx] != TTT_EMPTY:
+        await q.answer("Клетка занята.", show_alert=False)
+        return
+
+    user_id = q.from_user.id
+    mark_now = game["turn"]
+
+    # Чей ход — тот и должен нажимать
+    if mark_now == "X" and user_id != game["p1"]:
+        await q.answer(f"Сейчас ход ❌ ({game['p1_name']}).", show_alert=True)
+        return
+    if mark_now == "O" and user_id != game["p2"]:
+        await q.answer(f"Сейчас ход ⭕ ({game['p2_name']}).", show_alert=True)
+        return
+
+    board[idx] = TTT_X if mark_now == "X" else TTT_O
+
+    winner = ttt_winner(board)
+    if winner:
+        game["finished"] = True
+        await q.answer()
+        await q.edit_message_text(
+            f"🎮 *Крестики-нолики*\n\n"
+            f"🏆 Победили {winner}!"
+            + (f" ({html.escape(game['p1_name'])})" if winner == TTT_X
+               else f" ({html.escape(game['p2_name'])})"),
+            parse_mode="Markdown",
+            reply_markup=ttt_board_keyboard(game_id, board, disabled=True),
+        )
+        return
+
+    if ttt_full(board):
+        game["finished"] = True
+        await q.answer()
+        await q.edit_message_text(
+            "🎮 *Крестики-нолики*\n\n🤝 Ничья!",
+            parse_mode="Markdown",
+            reply_markup=ttt_board_keyboard(game_id, board, disabled=True),
+        )
+        return
+
+    game["turn"] = "O" if mark_now == "X" else "X"
+    next_name = game["p2_name"] if game["turn"] == "O" else game["p1_name"]
+    next_mark = "⭕" if game["turn"] == "O" else "❌"
+
+    await q.answer()
+    await q.edit_message_text(
+        f"🎮 *Крестики-нолики*\n\n"
+        f"❌ {html.escape(game['p1_name'])}\n"
+        f"⭕ {html.escape(game['p2_name'])}\n\n"
+        f"Ход: {next_mark} {html.escape(next_name)}",
+        parse_mode="Markdown",
+        reply_markup=ttt_board_keyboard(game_id, board),
+    )
+
+
+async def ttt_start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """
+    `.крестики 2` / `/крестики 2` / `.ттт 2` — запуск игры двух игроков.
+    В группе — только реплаем на сообщение друга.
+    В личке — без реплая нельзя (нужен второй игрок).
+    """
+    msg = update.message
+    if not msg or not msg.from_user:
+        return
+
+    args = (msg.text or "").strip().split()
+    is_duo = len(args) > 1 and args[1].lower() in ("2", "дуо", "duo", "два")
+
+    if not is_duo:
+        await msg.reply_text(
+            "🎮 Чтобы сыграть с другом, напиши `.крестики 2` "
+            "**реплаем** на его сообщение в группе.",
+            parse_mode="Markdown")
+        return
+
+    # Нужен реплай на сообщение друга
+    if not msg.reply_to_message or not msg.reply_to_message.from_user:
+        await msg.reply_text(
+            "🎮 Чтобы начать игру, ответь (реплаем) на сообщение друга "
+            "и напиши `.крестики 2`.",
+            parse_mode="Markdown")
+        return
+
+    p1 = msg.from_user          # тот, кто вызвал
+    p2 = msg.reply_to_message.from_user
+
+    if p2.id == p1.id:
+        await msg.reply_text("❌ Нельзя играть с самим собой.")
+        return
+    if p2.is_bot:
+        await msg.reply_text("❌ Нельзя играть с ботом.")
+        return
+
+    await ttt_start_duo(
+        context, msg,
+        p1.id, p1.full_name or str(p1.id),
+        p2.id, p2.full_name or str(p2.id),
+    )
+
+
 def main_menu_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([
         [btn("🔌 Как подключить", callback_data="howto:start", style="primary")],
@@ -628,6 +744,7 @@ def commands_category_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([
         [btn("👥 Для групп", callback_data="menu:cmd_group", style="primary")],
         [btn("💬 Для личных чатов", callback_data="menu:cmd_business", style="primary")],
+        [btn("🎮 Игры", callback_data="menu:games", style="success")],
         [btn("⬅️ Назад", callback_data="menu:main", style="primary")],
     ])
 
@@ -656,6 +773,7 @@ def group_commands_keyboard() -> InlineKeyboardMarkup:
          btn("🗑 /delschedule", callback_data="cmd:delschedule", style="primary")],
         [btn("🧹 /demote", callback_data="cmd:demote", style="primary"),
          btn("📊 /stats", callback_data="cmd:stats", style="primary")],
+        [btn("🎮 /крестики 2", callback_data="cmd:ttt", style="success")],
         [btn("⬅️ Назад", callback_data="menu:commands", style="primary")],
     ])
 
@@ -667,8 +785,14 @@ def business_commands_keyboard() -> InlineKeyboardMarkup:
         [btn("📜 .businesslist", callback_data="cmd:blist", style="primary")],
         [btn("💬 .autoreply", callback_data="cmd:bautoreply", style="primary"),
          btn("🌊 .antiflood", callback_data="cmd:bantiflood", style="primary")],
-        [btn("📨 .spam", callback_data="cmd:spam", style="primary"),
-         btn("🎬 Анимации", callback_data="menu:animations", style="success")],
+        [btn("📨 .spam", callback_data="cmd:spam", style="primary")],
+        [btn("⬅️ Назад", callback_data="menu:commands", style="primary")],
+    ])
+
+
+def games_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([
+        [btn("🎮 Крестики-нолики (с другом)", callback_data="cmd:ttt", style="success")],
         [btn("⬅️ Назад", callback_data="menu:commands", style="primary")],
     ])
 
@@ -679,7 +803,8 @@ MENU_GREETING = (
     "• Мутить, банить, кикать нарушителей\n"
     "• Автоматически удалять спам и флуд\n"
     "• Вести варны, стоп-слова, приветствия\n"
-    "• Работать в личке с другом через Business\n\n"
+    "• Работать в личке с другом через Business\n"
+    "• Запускать игру «Крестики-нолики»\n\n"
     "🔌 *Не знаешь, как подключить?*\n"
     "Нажми кнопку ниже — покажу пошагово.\n\n"
     "🆘 *Поддержка:* @Cevnty\n"
@@ -690,7 +815,8 @@ MENU_GREETING = (
 MENU_COMMANDS_HEADER = (
     "*\U0001F4CB Команды*\n\n"
     "• *Для групп* — команды с `/`.\n"
-    "• *Для личных чатов* — команды с `.` (Business)."
+    "• *Для личных чатов* — команды с `.` (Business).\n"
+    "• *Игры* — развлечения."
 )
 
 MENU_HELP = (
@@ -703,6 +829,8 @@ MENU_HELP = (
     "• «Включить антифлуд» — включить\n"
     "• «Убрать антифлуд» — выключить\n"
     "• «Антифлуд» — статус\n\n"
+    "*Игра:*\n"
+    "• `.крестики 2` реплаем на сообщение друга — игра вдвоём\n\n"
     "*В личке с ботом или с другом (Business):*\n"
     "• «снос» или «снос аккаунта» — снос аккаунта\n\n"
     f"🆘 *Поддержка:* @{SUPPORT_USERNAME}\n"
@@ -716,7 +844,6 @@ MENU_BUSINESS = (
     "• `.unmute` — снять\n"
     "• `.spam 50 привет` — спам\n"
     "• `.autoreply привет = Привет!`\n"
-    "• `.лю` — анимация большого сердца\n"
     "• `снос` или `снос аккаунта` — снос аккаунта\n\n"
     "Или через кнопку *🎛 Управление* в боте."
 )
@@ -767,16 +894,14 @@ COMMAND_DETAILS = {
         "`.spam <кол-во> <текст>`\n"
         f"Максимум: {SPAM_LIMIT}"
     ),
-    "animations": (
-        "*🎬 Анимации*\n\n"
-        "Пиши в Business-чате:\n"
-        "• `.лю` — большое сердце из 💗\n"
-        "• `.огонь` — огонь\n"
-        "• `.звезда` — звезда\n"
-        "• `.дождь` — дождь\n"
-        "• `.сердце` — радужное сердце\n"
-        "• `.праздник` — праздник\n\n"
-        "Или `.анимация <имя>` — список и запуск."
+    "ttt": (
+        "*🎮 Крестики-нолики (с другом)*\n\n"
+        "*В группе:*\n"
+        "1. Ответь (реплаем) на сообщение друга\n"
+        "2. Напиши `.крестики 2`\n\n"
+        "Первый игрок — ❌ (ты), второй — ⭕ (друг).\n"
+        "По очереди нажимайте кнопки.\n\n"
+        "⚠️ Играть можно только вдвоём — посторонние не могут ходить."
     ),
 }
 
@@ -968,23 +1093,24 @@ async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         await q.edit_message_text("*💬 Команды для личных чатов*\n\nНажми:",
             parse_mode="Markdown", reply_markup=business_commands_keyboard())
         return
-    if data == "menu:animations":
-        lines = ["*🎬 Анимации*\n\n", "Пиши в Business-чате:\n\n"]
-        for key, a in ANIMATIONS.items():
-            lines.append(f"• `.{key}` — {a['title']}\n")
-        lines.append("\nИли: `.анимация <имя>`\n")
-        lines.append("_Пример:_ `.лю` — большое сердце из 💗\n")
-        back = InlineKeyboardMarkup([
-            [btn("⬅️ К командам Business", callback_data="menu:cmd_business", style="primary")],
-            [btn("🏠 В главное меню", callback_data="menu:main", style="primary")],
-        ])
+    if data == "menu:games":
         await q.edit_message_text(
-            "".join(lines), parse_mode="Markdown", reply_markup=back)
+            "*🎮 Игры*\n\nВыбери игру:",
+            parse_mode="Markdown", reply_markup=games_keyboard())
         return
     if data.startswith("cmd:"):
         key = data.split(":", 1)[1]
         text = COMMAND_DETAILS.get(key, "Информация недоступна.")
-        back_to = "menu:cmd_business" if key.startswith("b") or key in ("spam", "animations") else "menu:cmd_group"
+        if key in ("mute", "tmute", "unmute", "ban", "kick", "unban",
+                   "warn", "warns", "unwarn", "mutelist", "unmuteall",
+                   "antiflood", "welcome", "setwelcome", "addfilter",
+                   "delfilter", "setrules", "rules", "schedule",
+                   "delschedule", "stats", "demote"):
+            back_to = "menu:cmd_group"
+        elif key == "ttt":
+            back_to = "menu:games"
+        else:
+            back_to = "menu:cmd_business"
         back = InlineKeyboardMarkup([
             [btn("⬅️ К списку", callback_data=back_to, style="primary")],
             [btn("🏠 В главное меню", callback_data="menu:main", style="primary")],
@@ -1603,7 +1729,6 @@ async def group_unmute(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         return
 
     target_id = None
-
     if msg.reply_to_message and msg.reply_to_message.from_user:
         target_id = msg.reply_to_message.from_user.id
     elif context.args:
@@ -2140,99 +2265,6 @@ async def business_spam(update: Update, context: ContextTypes.DEFAULT_TYPE,
     logging.info("Business-спам %s: %s/%s", chat_id, sent, count)
 
 
-async def business_animation(update: Update, context: ContextTypes.DEFAULT_TYPE,
-                             connection_id: str, chat_id: int,
-                             name: str) -> None:
-    """Запускает анимацию по имени в Business-чате."""
-    anim = ANIMATIONS.get(name)
-    if not anim:
-        available = ", ".join(". " + k for k in ANIMATIONS)
-        await context.bot.send_message(
-            chat_id=chat_id,
-            text=f"❌ Анимация «{name}» не найдена.\n"
-                 f"Доступные: {available}",
-            business_connection_id=connection_id)
-        return
-
-    frames = anim["frames"]
-    delay = anim.get("delay", 0.4)
-    mono = anim.get("mono", False)
-    caption = anim.get("caption")
-
-    def render(frame: str, is_last: bool) -> tuple[str, str | None]:
-        body = f"<pre>{frame}</pre>" if mono else frame
-        if is_last and caption:
-            return (f"{body}\n\n{caption}", "HTML")
-        return (body, "HTML" if mono else None)
-
-    first_text, first_mode = render(frames[0], False)
-    try:
-        sent = await context.bot.send_message(
-            chat_id=chat_id,
-            text=first_text,
-            parse_mode=first_mode,
-            business_connection_id=connection_id,
-        )
-    except Exception as e:
-        logging.exception("Анимация: не удалось отправить первый кадр: %s", e)
-        return
-
-    for i, frame in enumerate(frames[1:], start=1):
-        await asyncio.sleep(delay)
-        is_last = (i == len(frames) - 1)
-        text_out, mode_out = render(frame, is_last)
-        try:
-            await context.bot.edit_message_text(
-                chat_id=chat_id,
-                message_id=sent.message_id,
-                text=text_out,
-                parse_mode=mode_out,
-                business_connection_id=connection_id,
-            )
-        except Exception as e:
-            logging.warning("Анимация «%s»: кадр %s не обновлён: %s", name, i, e)
-            break
-
-    final_text, final_mode = render(frames[-1], True)
-    try:
-        await context.bot.edit_message_text(
-            chat_id=chat_id,
-            message_id=sent.message_id,
-            text=final_text,
-            parse_mode=final_mode,
-            business_connection_id=connection_id,
-        )
-    except Exception:
-        pass
-
-
-async def business_animation_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE,
-                                 connection_id: str, chat_id: int) -> None:
-    """Обработчик `.анимация [имя]` и `.лю`, `.огонь` и т.д."""
-    msg = update.business_message
-    raw = (msg.text or "").strip()
-    parts = raw.split()
-
-    if parts[0].lower() in (".анимация", ".anim", "/анимация", "/anim"):
-        if len(parts) < 2:
-            lines = ["🎬 *Доступные анимации:*\n"]
-            for key, a in ANIMATIONS.items():
-                lines.append(f"• `.{key}` — {a['title']}")
-            await context.bot.send_message(
-                chat_id=chat_id,
-                text="\n".join(lines),
-                parse_mode="Markdown",
-                business_connection_id=connection_id)
-            return
-        name = parts[1].lower().lstrip(".")
-        await business_animation(update, context, connection_id, chat_id, name)
-        return
-
-    name = parts[0].lower().lstrip(".")
-    if name in ANIMATIONS:
-        await business_animation(update, context, connection_id, chat_id, name)
-
-
 async def business_deleted_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     deleted = update.deleted_business_messages
     if not deleted:
@@ -2266,7 +2298,6 @@ async def business_deleted_handler(update: Update, context: ContextTypes.DEFAULT
         media_type = cached.get("media_type", "other")
         file_id = cached.get("file_id")
 
-        # Пропускаем, если сообщение удалил сам владелец
         if author_id is not None and author_id == me:
             logging.info("Пропущено удаление: сообщение удалено владельцем (id=%s)", msg_id)
             continue
@@ -2493,10 +2524,9 @@ async def business_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -
                 pass
             return
 
-        # 🎬 Анимации — .анимация, .anim, .лю, .огонь и т.д.
-        if command in (".анимация", ".anim", "/анимация", "/anim") or \
-           command.lstrip(".").lstrip("/") in ANIMATIONS:
-            await business_animation_cmd(update, context, connection_id, chat_id)
+        if command in {".крестики", "/крестики", ".ттт", "/ттт",
+                       ".ttt", "/ttt"}:
+            await business_ttt_cmd(update, context, connection_id, chat_id)
             try:
                 await context.bot.delete_business_messages(
                     business_connection_id=connection_id,
@@ -2631,6 +2661,9 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         return
     if data.startswith("biz:"):
         await biz_handle_callback(update, context)
+        return
+    if data.startswith("ttt:"):
+        await ttt_callback(update, context)
         return
     if data.startswith("menu:") or data.startswith("cmd:"):
         await menu_callback(update, context)
@@ -2776,6 +2809,12 @@ async def normal_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
                 context.args = ["show"]
                 await antiflood_cmd(update, context)
             return
+
+    # 🎮 Крестики-нолики — до /-команд, чтобы `.крестики 2` работало
+    ttt_first = text_lower.split()[0] if text_lower.split() else ""
+    if ttt_first in (".крестики", "/крестики", ".ттт", "/ттт", ".ttt", "/ttt"):
+        await ttt_start_cmd(update, context)
+        return
 
     if not text.startswith("/"):
         return
