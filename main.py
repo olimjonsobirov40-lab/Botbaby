@@ -70,7 +70,7 @@ member_cache: dict[tuple[int, int], str] = {}
 business_chats: dict[str, dict[int, str]] = {}
 pending_action: dict[int, dict] = {}
 
-# Кэш бизнес-сообщений
+# Кэш бизнес-сообщений: (conn_id, chat_id, msg_id) -> {author, author_id, text, media_type, file_id}
 business_message_cache: dict[tuple[str, int, int], dict] = {}
 
 # Активность пользователей для /online
@@ -93,6 +93,46 @@ stats: dict[str, int] = {
 flood_tracker: dict[tuple[int, int], deque] = defaultdict(lambda: deque(maxlen=50))
 flood_tracker_business: dict[tuple[str, int], deque] = defaultdict(lambda: deque(maxlen=50))
 _last_auto_unmute_ts = 0.0
+
+
+def extract_media_info(msg) -> tuple[str, str | None]:
+    """
+    Возвращает (тип, file_id).
+    Тип: 'text' | 'photo' | 'video' | 'video_note' | 'voice'
+          | 'audio' | 'document' | 'sticker' | 'animation' | 'other'
+    """
+    if msg.text:
+        return ("text", None)
+    if msg.photo:
+        return ("photo", msg.photo[-1].file_id)
+    if msg.video_note:
+        return ("video_note", msg.video_note.file_id)
+    if msg.voice:
+        return ("voice", msg.voice.file_id)
+    if msg.video:
+        return ("video", msg.video.file_id)
+    if msg.audio:
+        return ("audio", msg.audio.file_id)
+    if msg.animation:
+        return ("animation", msg.animation.file_id)
+    if msg.document:
+        return ("document", msg.document.file_id)
+    if msg.sticker:
+        return ("sticker", msg.sticker.file_id)
+    return ("other", None)
+
+
+MEDIA_TYPE_NAMES_RU = {
+    "photo": "фото",
+    "video": "видео",
+    "video_note": "кружок",
+    "voice": "голосовое",
+    "audio": "аудио",
+    "document": "документ",
+    "sticker": "стикер",
+    "animation": "гиф",
+    "other": "медиа",
+}
 
 
 def load_state() -> None:
@@ -1975,16 +2015,70 @@ async def business_deleted_handler(update: Update, context: ContextTypes.DEFAULT
         if not cached:
             logging.info("Кэш не найден для удалённого message_id=%s", msg_id)
             continue
-        try:
-            text_out = f"{html.escape(cached['author'])} удалил(а) сообщение"
-            if cached['text']:
-                text_out += f"\n\n<blockquote>{html.escape(cached['text'])}</blockquote>"
 
-            await context.bot.send_message(
-                chat_id=me,
-                text=text_out,
-                parse_mode="HTML",
-            )
+        author = cached.get("author", "?")
+        author_id = cached.get("author_id")
+        text = cached.get("text") or ""
+        media_type = cached.get("media_type", "other")
+        file_id = cached.get("file_id")
+
+        # Пропускаем, если сообщение удалил сам владелец
+        if author_id is not None and author_id == me:
+            logging.info("Пропущено удаление: сообщение удалено владельцем (id=%s)", msg_id)
+            continue
+
+        type_name = MEDIA_TYPE_NAMES_RU.get(media_type, "медиа")
+        caption = f"{html.escape(author)} удалил(а) сообщение"
+        if text:
+            caption += f"\n\n<blockquote>{html.escape(text)}</blockquote>"
+        elif media_type != "text":
+            caption += f"\n\n<i>[удалён {type_name}]</i>"
+
+        try:
+            if file_id and media_type in (
+                "photo", "video", "video_note", "voice",
+                "audio", "document", "animation",
+            ):
+                try:
+                    if media_type == "photo":
+                        await context.bot.send_photo(
+                            chat_id=me, photo=file_id,
+                            caption=caption, parse_mode="HTML")
+                    elif media_type == "video":
+                        await context.bot.send_video(
+                            chat_id=me, video=file_id,
+                            caption=caption, parse_mode="HTML")
+                    elif media_type == "video_note":
+                        await context.bot.send_video_note(
+                            chat_id=me, video_note=file_id)
+                        await context.bot.send_message(
+                            chat_id=me,
+                            text=f"<i>Кружок от {html.escape(author)} удалён</i>",
+                            parse_mode="HTML")
+                    elif media_type == "voice":
+                        await context.bot.send_voice(
+                            chat_id=me, voice=file_id,
+                            caption=caption, parse_mode="HTML")
+                    elif media_type == "audio":
+                        await context.bot.send_audio(
+                            chat_id=me, audio=file_id,
+                            caption=caption, parse_mode="HTML")
+                    elif media_type == "document":
+                        await context.bot.send_document(
+                            chat_id=me, document=file_id,
+                            caption=caption, parse_mode="HTML")
+                    elif media_type == "animation":
+                        await context.bot.send_animation(
+                            chat_id=me, animation=file_id,
+                            caption=caption, parse_mode="HTML")
+                except Exception as e:
+                    logging.exception("Не удалось переслать медиа: %s", e)
+                    await context.bot.send_message(
+                        chat_id=me, text=caption, parse_mode="HTML")
+            else:
+                await context.bot.send_message(
+                    chat_id=me, text=caption, parse_mode="HTML")
+
             logging.info("Уведомление об удалении отправлено владельцу %s", me)
         except Exception as e:
             logging.exception("Не удалось отправить уведомление об удалении: %s", e)
@@ -2025,13 +2119,17 @@ async def business_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         old = business_message_cache.get((connection_id, chat_id, msg.message_id))
         if old:
             try:
+                old_display = old.get("text") or f"[{old.get('media_type', 'медиа')}]"
+                new_media_type, new_file_id = extract_media_info(msg)
+                new_display = msg.text or msg.caption or f"[{new_media_type}]"
+
                 text_out = (
                     "✏️ <b>Сообщение изменено</b>\n\n"
                     f"👤 <i>{html.escape(old['author'])}</i>\n\n"
                     f"<b>Было:</b>\n"
-                    f"<blockquote>{html.escape(old['text'])}</blockquote>\n"
+                    f"<blockquote>{html.escape(old_display)}</blockquote>\n"
                     f"<b>Стало:</b>\n"
-                    f"<blockquote>{html.escape(msg.text or msg.caption or '[медиа]')}</blockquote>"
+                    f"<blockquote>{html.escape(new_display)}</blockquote>"
                 )
                 await context.bot.send_message(
                     chat_id=me,
@@ -2040,9 +2138,13 @@ async def business_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -
                 )
             except Exception as e:
                 logging.exception("Не удалось отправить уведомление об изменении: %s", e)
+        media_type, file_id = extract_media_info(msg)
         business_message_cache[(connection_id, chat_id, msg.message_id)] = {
             "author": msg.from_user.full_name or str(msg.from_user.id),
-            "text": msg.text or msg.caption or "[медиа]",
+            "author_id": msg.from_user.id,
+            "text": msg.text or msg.caption or "",
+            "media_type": media_type,
+            "file_id": file_id,
         }
         return
 
@@ -2051,9 +2153,13 @@ async def business_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         business_chats.setdefault(connection_id, {})[chat_id] = (
             msg.from_user.full_name or str(chat_id))
         save_state()
+        media_type, file_id = extract_media_info(msg)
         business_message_cache[(connection_id, chat_id, msg.message_id)] = {
             "author": msg.from_user.full_name or str(msg.from_user.id),
-            "text": msg.text or msg.caption or "[медиа]",
+            "author_id": msg.from_user.id,
+            "text": msg.text or msg.caption or "",
+            "media_type": media_type,
+            "file_id": file_id,
         }
         if len(business_message_cache) > 2000:
             for k in list(business_message_cache.keys())[:500]:
@@ -2489,4 +2595,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    main() 
