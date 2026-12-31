@@ -1,16 +1,18 @@
 import os
 import json
 import time
-import logging
-import asyncio
 import html
+import asyncio
+import logging
+import secrets
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from collections import defaultdict, deque
+from collections import defaultdict, deque, OrderedDict
 
 from telegram import (
     Update, ChatPermissions, InlineKeyboardButton, InlineKeyboardMarkup,
 )
+from telegram.error import BadRequest
 from telegram.ext import (
     Application, CommandHandler, ContextTypes, TypeHandler,
     CallbackQueryHandler, ChatMemberHandler, BusinessMessagesDeletedHandler,
@@ -42,6 +44,12 @@ SUPPORT_URL = "https://t.me/Cevnty"
 NEWS_CHANNEL_URL = "https://t.me/ttpchatguar"
 NEWS_CHANNEL_TITLE = "TTP Chat Guar"
 
+# ─── Стили кнопок ───
+ST_NAV = "primary"
+ST_ACTION = "danger"
+ST_OK = "success"
+ST_GAME = "success"
+
 
 def btn(text, callback_data=None, url=None, style="primary"):
     kwargs = {}
@@ -55,6 +63,29 @@ def btn(text, callback_data=None, url=None, style="primary"):
         return InlineKeyboardButton(text=text, **kwargs)
 
 
+def esc(s):
+    return html.escape(str(s or ""), quote=False)
+
+
+def progress_bar(done, total, width=10):
+    filled = int(width * done / max(total, 1))
+    return "▓" * filled + "░" * (width - filled)
+
+
+def moderation_card(action_emoji, action_text, target_name,
+                    duration=None, reason=None, extra=None):
+    lines = [f"{action_emoji} <b>{esc(action_text)}</b>",
+             f"👤 <i>{esc(target_name)}</i>"]
+    if duration:
+        lines.append(f"⏱ {esc(duration)}")
+    if reason:
+        lines.append(f"📝 {esc(reason)}")
+    if extra:
+        lines.append(extra)
+    return "\n".join(lines)
+
+
+# ─── Глобальные состояния ───
 owners = {}
 muted_business = {}
 muted_groups = {}
@@ -64,9 +95,11 @@ welcome_chats = set()
 welcome_texts = {}
 known_users = {}
 member_cache = {}
+_member_cache_ts = {}
 business_chats = {}
 pending_action = {}
-business_message_cache = {}
+business_message_cache = OrderedDict()
+BUSINESS_CACHE_MAX = 2000
 user_activity = {}
 
 antiflood_settings = {}
@@ -78,7 +111,6 @@ rules_text = {}
 schedules = defaultdict(list)
 autoreplies = defaultdict(list)
 
-# 🎮 Крестики-нолики
 ttt_games = {}
 TTT_EMPTY = "⬜"
 TTT_X = "❌"
@@ -87,13 +119,26 @@ TTT_O = "⭕"
 stats = {
     "mutes": 0, "bans": 0, "kicks": 0, "warns": 0,
     "deleted": 0, "business_deleted": 0, "antiflood_triggers": 0,
+    "spam_sent": 0, "ttt_games": 0,
 }
 
 flood_tracker = defaultdict(lambda: deque(maxlen=50))
 flood_tracker_business = defaultdict(lambda: deque(maxlen=50))
 _last_auto_unmute_ts = 0.0
 
+KNOWN_USERS_MAX_PER_CHAT = 5000
+WARNS_MAX = 10000
 
+_state_dirty = False
+_last_save_ts = 0.0
+
+
+def mark_dirty():
+    global _state_dirty
+    _state_dirty = True
+
+
+# ─── Media ───
 def extract_media_info(msg):
     if msg.text:
         return ("text", None)
@@ -123,12 +168,15 @@ MEDIA_TYPE_NAMES_RU = {
 }
 
 
+# ─── Крестики-нолики ───
 def ttt_new_board():
     return [TTT_EMPTY] * 9
 
 
 def ttt_winner(board):
-    lines = [(0,1,2),(3,4,5),(6,7,8),(0,3,6),(1,4,7),(2,5,8),(0,4,8),(2,4,6)]
+    lines = [(0, 1, 2), (3, 4, 5), (6, 7, 8),
+             (0, 3, 6), (1, 4, 7), (2, 5, 8),
+             (0, 4, 8), (2, 4, 6)]
     for a, b, c in lines:
         if board[a] != TTT_EMPTY and board[a] == board[b] == board[c]:
             return board[a]
@@ -145,9 +193,15 @@ def ttt_board_keyboard(game_id, board, disabled=False):
         row = []
         for c in range(3):
             i = r * 3 + c
-            text = board[i]
-            cb = "ttt:noop" if disabled or board[i] != TTT_EMPTY else f"ttt:{game_id}:{i}"
-            row.append(btn(text, callback_data=cb, style="primary"))
+            cell = board[i]
+            if cell == TTT_X:
+                text, style = "❌", "danger"
+            elif cell == TTT_O:
+                text, style = "⭕", "success"
+            else:
+                text, style = "·", "primary"
+            cb = "ttt:noop" if disabled or cell != TTT_EMPTY else f"ttt:{game_id}:{i}"
+            row.append(btn(text, callback_data=cb, style=style))
         rows.append(row)
     return InlineKeyboardMarkup(rows)
 
@@ -184,6 +238,7 @@ def ttt_best_move(board, bot_mark):
     return best_i
 
 
+# ─── State ───
 def load_state():
     if not STATE_FILE.is_file():
         return
@@ -246,7 +301,11 @@ def load_state():
             "last_name": data.get("last_name")}
 
 
-def save_state():
+def save_state(force=False):
+    global _state_dirty, _last_save_ts
+    now = time.time()
+    if not force and (not _state_dirty or now - _last_save_ts < 5):
+        return
     payload = {
         "owners": owners,
         "muted_business": [
@@ -281,9 +340,19 @@ def save_state():
         "stats": stats,
         "user_activity": {str(uid): data for uid, data in user_activity.items()},
     }
-    STATE_FILE.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    try:
+        tmp = STATE_FILE.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2),
+                       encoding="utf-8")
+        os.replace(tmp, STATE_FILE)
+    except Exception:
+        logging.exception("Не удалось сохранить state.json")
+        return
+    _state_dirty = False
+    _last_save_ts = now
 
 
+# ─── Утилиты ───
 def parse_duration(s):
     s = (s or "").lower().strip()
     if not s:
@@ -328,8 +397,34 @@ def track_activity(user):
             data["first_name"] = user.first_name
         if user.last_name:
             data["last_name"] = user.last_name
+    mark_dirty()
 
 
+def remember_user(chat_id, username, user_id):
+    if not username:
+        return
+    users = known_users.setdefault(chat_id, {})
+    users[username.lower()] = user_id
+    if len(users) > KNOWN_USERS_MAX_PER_CHAT:
+        for k in list(users.keys())[:500]:
+            users.pop(k, None)
+    mark_dirty()
+
+
+def cache_put(key, value):
+    business_message_cache[key] = value
+    business_message_cache.move_to_end(key)
+    while len(business_message_cache) > BUSINESS_CACHE_MAX:
+        business_message_cache.popitem(last=False)
+
+
+def prune_warns():
+    if len(warns) > WARNS_MAX:
+        for k in list(warns.keys())[:2000]:
+            warns.pop(k, None)
+
+
+# ─── Права ───
 def full_permissions():
     return ChatPermissions(
         can_send_messages=True, can_send_audios=True, can_send_documents=True,
@@ -347,12 +442,15 @@ def mute_permissions():
 
 
 async def get_member_status(chat_id, user_id, context):
-    cached = member_cache.get((chat_id, user_id))
-    if cached is not None:
-        return cached
+    key = (chat_id, user_id)
+    now = time.time()
+    cached_ts = _member_cache_ts.get(key, 0)
+    if key in member_cache and now - cached_ts < 300:
+        return member_cache[key]
     try:
         m = await context.bot.get_chat_member(chat_id=chat_id, user_id=user_id)
-        member_cache[(chat_id, user_id)] = m.status
+        member_cache[key] = m.status
+        _member_cache_ts[key] = now
         return m.status
     except Exception as e:
         logging.warning("Не удалось получить статус %s в %s: %s", user_id, chat_id, e)
@@ -362,7 +460,7 @@ async def get_member_status(chat_id, user_id, context):
 async def is_admin(update, context, user_id=None):
     chat = update.effective_chat
     uid = user_id or (update.effective_user.id if update.effective_user else None)
-    if not uid or chat.type not in ("group", "supergroup"):
+    if not uid or not chat or chat.type not in ("group", "supergroup"):
         return False
     status = await get_member_status(chat.id, uid, context)
     return status in ("administrator", "creator")
@@ -376,6 +474,21 @@ def resolve_target(chat_id, target):
     return None
 
 
+async def resolve_target_async(context, chat_id, target):
+    if target.startswith("@"):
+        uid = known_users.get(chat_id, {}).get(target[1:].lower())
+        if uid:
+            return uid
+        try:
+            chat = await context.bot.get_chat(target)
+            return chat.id
+        except Exception:
+            return None
+    if target.lstrip("-").isdigit():
+        return int(target)
+    return None
+
+
 async def owner_id(context, connection_id):
     cached = owners.get(connection_id)
     if cached is not None:
@@ -384,6 +497,7 @@ async def owner_id(context, connection_id):
     if not conn.is_enabled:
         return None
     owners[conn.id] = conn.user.id
+    mark_dirty()
     save_state()
     return conn.user.id
 
@@ -402,6 +516,7 @@ def find_connection_by_short(user_id, short):
     return None
 
 
+# ─── Таймеры мута ───
 def schedule_group_unmute(context, chat_id, user_id, when):
     if not context.job_queue:
         return
@@ -433,6 +548,7 @@ async def scheduled_group_unmute(context):
     except Exception:
         pass
     muted_groups.pop((cid, uid), None)
+    mark_dirty()
     save_state()
     try:
         await context.bot.send_message(chat_id=cid,
@@ -448,6 +564,7 @@ async def scheduled_business_unmute(context):
     if key not in muted_business:
         return
     muted_business.pop(key, None)
+    mark_dirty()
     save_state()
     try:
         await context.bot.send_message(chat_id=chat_id,
@@ -474,7 +591,9 @@ async def auto_unmute(context):
             del muted_business[(connection_id, chat_id)]
             changed = True
     if changed:
-        save_state()
+        mark_dirty()
+        save_state(force=True)
+    prune_warns()
 
 
 async def maybe_auto_unmute(context):
@@ -493,13 +612,15 @@ async def track_member_status(update, context):
     cmu = update.chat_member or update.my_chat_member
     if not cmu:
         return
-    member_cache[(cmu.chat.id, cmu.new_chat_member.user.id)] = cmu.new_chat_member.status
+    key = (cmu.chat.id, cmu.new_chat_member.user.id)
+    member_cache[key] = cmu.new_chat_member.status
+    _member_cache_ts[key] = time.time()
 
 
-# ─── 🎮 Крестики-нолики ───
+# ─── Крестики-нолики ───
 async def ttt_start_bot(context, msg):
     board = ttt_new_board()
-    game_id = f"{int(time.time() * 1000)}"
+    game_id = f"{int(time.time() * 1000)}_{secrets.token_hex(2)}"
     game = {
         "board": board, "turn": "X", "mode": "bot",
         "p1": msg.from_user.id, "p2": 0,
@@ -508,20 +629,22 @@ async def ttt_start_bot(context, msg):
         "finished": False, "chat_id": msg.chat.id,
     }
     ttt_games[(msg.chat.id, game_id)] = game
+    stats["ttt_games"] += 1
+    mark_dirty()
 
     await msg.reply_text(
-        f"🎮 *Крестики-нолики*\n\n"
-        f"❌ {html.escape(game['p1_name'])}\n"
+        f"🎮 <b>Крестики-нолики</b>\n\n"
+        f"❌ {esc(game['p1_name'])}\n"
         f"⭕ Бот\n\n"
-        f"Ход: ❌ {html.escape(game['p1_name'])}",
-        parse_mode="Markdown",
+        f"▸ Ход: <b>❌</b> {esc(game['p1_name'])}",
+        parse_mode="HTML",
         reply_markup=ttt_board_keyboard(game_id, board),
     )
 
 
 async def ttt_start_duo(context, msg, p1_id, p1_name, p2_id, p2_name):
     board = ttt_new_board()
-    game_id = f"{int(time.time() * 1000)}"
+    game_id = f"{int(time.time() * 1000)}_{secrets.token_hex(2)}"
     game = {
         "board": board, "turn": "X", "mode": "duo",
         "p1": p1_id, "p2": p2_id,
@@ -529,13 +652,15 @@ async def ttt_start_duo(context, msg, p1_id, p1_name, p2_id, p2_name):
         "finished": False, "chat_id": msg.chat.id,
     }
     ttt_games[(msg.chat.id, game_id)] = game
+    stats["ttt_games"] += 1
+    mark_dirty()
 
     await msg.reply_text(
-        f"🎮 *Крестики-нолики*\n\n"
-        f"❌ {html.escape(p1_name)} (Игрок 1)\n"
-        f"⭕ {html.escape(p2_name)} (Игрок 2)\n\n"
-        f"Ход: ❌ {html.escape(p1_name)}",
-        parse_mode="Markdown",
+        f"🎮 <b>Крестики-нолики</b>\n\n"
+        f"❌ {esc(p1_name)} <i>(Игрок 1)</i>\n"
+        f"⭕ {esc(p2_name)} <i>(Игрок 2)</i>\n\n"
+        f"▸ Ход: <b>❌</b> {esc(p1_name)}",
+        parse_mode="HTML",
         reply_markup=ttt_board_keyboard(game_id, board),
     )
 
@@ -599,18 +724,20 @@ async def ttt_callback(update, context):
         name = game['p1_name'] if winner == TTT_X else game['p2_name']
         await q.answer()
         await q.edit_message_text(
-            f"🎮 *Крестики-нолики*\n\n🏆 Победили {winner}! ({html.escape(name)})",
-            parse_mode="Markdown",
+            f"🎮 <b>Крестики-нолики</b>\n\n🏆 Победили {winner}! <i>({esc(name)})</i>",
+            parse_mode="HTML",
             reply_markup=ttt_board_keyboard(game_id, board, disabled=True))
+        ttt_games.pop(key, None)
         return
 
     if ttt_full(board):
         game["finished"] = True
         await q.answer()
         await q.edit_message_text(
-            "🎮 *Крестики-нолики*\n\n🤝 Ничья!",
-            parse_mode="Markdown",
+            "🎮 <b>Крестики-нолики</b>\n\n🤝 Ничья!",
+            parse_mode="HTML",
             reply_markup=ttt_board_keyboard(game_id, board, disabled=True))
+        ttt_games.pop(key, None)
         return
 
     game["turn"] = "O" if mark_now == "X" else "X"
@@ -618,51 +745,87 @@ async def ttt_callback(update, context):
     if game.get("mode") == "bot" and game["turn"] == "O":
         await q.answer()
         await q.edit_message_text(
-            "🎮 *Крестики-нолики*\n\n🤖 Бот думает...",
-            parse_mode="Markdown",
+            "🎮 <b>Крестики-нолики</b>\n\n🤖 Бот думает…",
+            parse_mode="HTML",
             reply_markup=ttt_board_keyboard(game_id, board, disabled=True))
-        await asyncio.sleep(0.6)
-        best = ttt_best_move(board, TTT_O)
-        if best is not None:
-            board[best] = TTT_O
-
-        winner = ttt_winner(board)
-        if winner:
-            game["finished"] = True
-            await q.edit_message_text(
-                f"🎮 *Крестики-нолики*\n\n🏆 Победили {winner}! (Бот)",
-                parse_mode="Markdown",
-                reply_markup=ttt_board_keyboard(game_id, board, disabled=True))
-            return
-
-        if ttt_full(board):
-            game["finished"] = True
-            await q.edit_message_text(
-                "🎮 *Крестики-нолики*\n\n🤝 Ничья!",
-                parse_mode="Markdown",
-                reply_markup=ttt_board_keyboard(game_id, board, disabled=True))
-            return
-
-        game["turn"] = "X"
-        await q.edit_message_text(
-            f"🎮 *Крестики-нолики*\n\n"
-            f"❌ {html.escape(game['p1_name'])}\n"
-            f"⭕ Бот\n\n"
-            f"Ход: ❌ {html.escape(game['p1_name'])}",
-            parse_mode="Markdown",
-            reply_markup=ttt_board_keyboard(game_id, board))
+        if context.job_queue:
+            context.job_queue.run_once(
+                _ttt_bot_move, when=0.6,
+                data={"chat_id": chat_id, "game_id": game_id,
+                      "message_id": q.message.message_id},
+                name=f"ttt_bot_{chat_id}_{game_id}")
+        else:
+            await _ttt_bot_move_now(context, chat_id, game_id, q.message.message_id)
         return
 
     next_name = game["p2_name"] if game["turn"] == "O" else game["p1_name"]
     next_mark = "⭕" if game["turn"] == "O" else "❌"
     await q.answer()
     await q.edit_message_text(
-        f"🎮 *Крестики-нолики*\n\n"
-        f"❌ {html.escape(game['p1_name'])}\n"
-        f"⭕ {html.escape(game['p2_name'])}\n\n"
-        f"Ход: {next_mark} {html.escape(next_name)}",
-        parse_mode="Markdown",
+        f"🎮 <b>Крестики-нолики</b>\n\n"
+        f"❌ {esc(game['p1_name'])}\n"
+        f"⭕ {esc(game['p2_name'])}\n\n"
+        f"▸ Ход: <b>{next_mark}</b> {esc(next_name)}",
+        parse_mode="HTML",
         reply_markup=ttt_board_keyboard(game_id, board))
+
+
+async def _ttt_bot_move(context):
+    data = context.job.data
+    await _ttt_bot_move_now(context, data["chat_id"], data["game_id"],
+                            data["message_id"])
+
+
+async def _ttt_bot_move_now(context, chat_id, game_id, message_id):
+    key = (chat_id, game_id)
+    game = ttt_games.get(key)
+    if not game or game["finished"]:
+        return
+    board = game["board"]
+    best = ttt_best_move(board, TTT_O)
+    if best is None:
+        return
+    board[best] = TTT_O
+
+    winner = ttt_winner(board)
+    if winner:
+        game["finished"] = True
+        try:
+            await context.bot.edit_message_text(
+                chat_id=chat_id, message_id=message_id,
+                text="🎮 <b>Крестики-нолики</b>\n\n🏆 Победили ⭕! <i>(Бот)</i>",
+                parse_mode="HTML",
+                reply_markup=ttt_board_keyboard(game_id, board, disabled=True))
+        except Exception:
+            pass
+        ttt_games.pop(key, None)
+        return
+
+    if ttt_full(board):
+        game["finished"] = True
+        try:
+            await context.bot.edit_message_text(
+                chat_id=chat_id, message_id=message_id,
+                text="🎮 <b>Крестики-нолики</b>\n\n🤝 Ничья!",
+                parse_mode="HTML",
+                reply_markup=ttt_board_keyboard(game_id, board, disabled=True))
+        except Exception:
+            pass
+        ttt_games.pop(key, None)
+        return
+
+    game["turn"] = "X"
+    try:
+        await context.bot.edit_message_text(
+            chat_id=chat_id, message_id=message_id,
+            text=(f"🎮 <b>Крестики-нолики</b>\n\n"
+                  f"❌ {esc(game['p1_name'])}\n"
+                  f"⭕ Бот\n\n"
+                  f"▸ Ход: <b>❌</b> {esc(game['p1_name'])}"),
+            parse_mode="HTML",
+            reply_markup=ttt_board_keyboard(game_id, board))
+    except Exception:
+        pass
 
 
 async def ttt_start_cmd(update, context):
@@ -677,8 +840,8 @@ async def ttt_start_cmd(update, context):
     if not msg.reply_to_message or not msg.reply_to_message.from_user:
         await msg.reply_text(
             "🎮 Чтобы сыграть с другом в группе, ответь (реплаем) "
-            "на его сообщение и напиши `.крестики 2`.",
-            parse_mode="Markdown")
+            "на его сообщение и напиши <code>.крестики 2</code>.",
+            parse_mode="HTML")
         return
 
     p1 = msg.from_user
@@ -699,24 +862,25 @@ async def ttt_start_cmd(update, context):
 # ─── Меню ───
 def main_menu_keyboard():
     return InlineKeyboardMarkup([
-        [btn("🔌 Как подключить", callback_data="howto:start")],
-        [btn("📋 Команды", callback_data="menu:commands"),
-         btn("📖 Правила", callback_data="menu:rules")],
-        [btn("❓ Помощь", callback_data="menu:help"),
-         btn("📊 Статистика", callback_data="menu:stats")],
-        [btn("💬 Авторизация чата", callback_data="menu:business"),
-         btn("🎛 Управление", callback_data="biz:list", style="danger")],
-        [btn(f"🆘 Поддержка @{SUPPORT_USERNAME}", url=SUPPORT_URL, style="success"),
-         btn("📢 Новости", url=NEWS_CHANNEL_URL)],
+        [btn("🔌 Как подключить", callback_data="howto:start", style=ST_NAV)],
+        [btn("📋 Команды", callback_data="menu:commands", style=ST_NAV),
+         btn("📖 Правила", callback_data="menu:rules", style=ST_NAV)],
+        [btn("❓ Помощь", callback_data="menu:help", style=ST_NAV),
+         btn("📊 Статистика", callback_data="menu:stats", style=ST_NAV)],
+        [btn("💬 Авторизация чата", callback_data="menu:business", style=ST_NAV),
+         btn("🎛 Управление", callback_data="biz:list", style=ST_ACTION)],
+        [btn("🎮 Игры", callback_data="menu:games", style=ST_GAME)],
+        [btn(f"🆘 Поддержка @{SUPPORT_USERNAME}", url=SUPPORT_URL, style=ST_OK)],
+        [btn("📢 Новости", url=NEWS_CHANNEL_URL, style=ST_NAV)],
     ])
 
 
 def commands_category_keyboard():
     return InlineKeyboardMarkup([
-        [btn("👥 Для групп", callback_data="menu:cmd_group")],
-        [btn("💬 Для личных чатов", callback_data="menu:cmd_business")],
-        [btn("🎮 Игры", callback_data="menu:games", style="success")],
-        [btn("⬅️ Назад", callback_data="menu:main")],
+        [btn("👥 Для групп", callback_data="menu:cmd_group", style=ST_NAV)],
+        [btn("💬 Для личных чатов", callback_data="menu:cmd_business", style=ST_NAV)],
+        [btn("🎮 Игры", callback_data="menu:games", style=ST_GAME)],
+        [btn("⬅️ Назад", callback_data="menu:main", style=ST_NAV)],
     ])
 
 
@@ -744,8 +908,8 @@ def group_commands_keyboard():
          btn("🗑 /delschedule", callback_data="cmd:delschedule")],
         [btn("🧹 /demote", callback_data="cmd:demote"),
          btn("📊 /stats", callback_data="cmd:stats")],
-        [btn("🎮 /крестики 2", callback_data="cmd:ttt", style="success")],
-        [btn("⬅️ Назад", callback_data="menu:commands")],
+        [btn("🎮 /крестики 2", callback_data="cmd:ttt", style=ST_GAME)],
+        [btn("⬅️ Назад", callback_data="menu:commands", style=ST_NAV)],
     ])
 
 
@@ -757,113 +921,123 @@ def business_commands_keyboard():
         [btn("💬 .autoreply", callback_data="cmd:bautoreply"),
          btn("🌊 .antiflood", callback_data="cmd:bantiflood")],
         [btn("📨 .spam", callback_data="cmd:spam")],
-        [btn("⬅️ Назад", callback_data="menu:commands")],
+        [btn("⬅️ Назад", callback_data="menu:commands", style=ST_NAV)],
     ])
 
 
 def games_keyboard():
     return InlineKeyboardMarkup([
-        [btn("🎮 Крестики-нолики", callback_data="cmd:ttt", style="success")],
-        [btn("⬅️ Назад", callback_data="menu:commands")],
+        [btn("🎮 Крестики-нолики", callback_data="cmd:ttt", style=ST_GAME)],
+        [btn("⬅️ Назад", callback_data="menu:commands", style=ST_NAV)],
     ])
 
 
 MENU_GREETING = (
-    "🤖 *Привет! Я бот-модератор.*\n\n"
+    "🤖 <b>Привет! Я бот-модератор.</b>\n\n"
     "Я умею:\n"
     "• Мутить, банить, кикать нарушителей\n"
     "• Автоматически удалять спам и флуд\n"
     "• Вести варны, стоп-слова, приветствия\n"
-    "• Работать через *Авторизацию чата*\n"
+    "• Работать через <b>Авторизацию чата</b>\n"
     "• Запускать игру «Крестики-нолики»\n\n"
-    "🆘 *Поддержка:* @Cevnty\n"
-    "📢 *Новости:* TTP Chat Guar\n\n"
+    f"🆘 <b>Поддержка:</b> @{SUPPORT_USERNAME}\n"
+    f"📢 <b>Новости:</b> {NEWS_CHANNEL_TITLE}\n\n"
     "Команды в группах — только для админов."
 )
 
 MENU_COMMANDS_HEADER = (
-    "*📋 Команды*\n\n"
-    "• *Для групп* — команды с `/`.\n"
-    "• *Для личных чатов* — команды с `.`.\n"
-    "• *Игры* — развлечения."
+    "📋 <b>Команды</b>\n\n"
+    "• <b>Для групп</b> — команды с <code>/</code>.\n"
+    "• <b>Для личных чатов</b> — команды с <code>.</code>.\n"
+    "• <b>Игры</b> — развлечения."
 )
 
 MENU_HELP = (
-    "*Как пользоваться:*\n\n"
+    "❓ <b>Как пользоваться</b>\n\n"
     "1. Добавь меня в группу и сделай админом.\n"
     "2. Отключи Privacy Mode в @BotFather.\n"
-    "3. Для управления личкой — подключи через *Авторизацию чата*.\n\n"
-    "*Игра:*\n"
-    "• В личке с ботом: `.крестики 2` — против бота\n"
-    "• В группе: реплай на друга + `.крестики 2`\n\n"
-    f"🆘 *Поддержка:* @{SUPPORT_USERNAME}\n"
-    f"📢 *Новости:* {NEWS_CHANNEL_TITLE}"
+    "3. Для управления личкой — подключи через <b>Авторизацию чата</b>.\n\n"
+    "<b>Игра:</b>\n"
+    "• В личке с ботом: <code>.крестики 2</code> — против бота\n"
+    "• В группе: реплай на друга + <code>.крестики 2</code>\n\n"
+    f"🆘 <b>Поддержка:</b> @{SUPPORT_USERNAME}\n"
+    f"📢 <b>Новости:</b> {NEWS_CHANNEL_TITLE}"
 )
 
 MENU_BUSINESS = (
-    "*Авторизация чата*\n\n"
+    "💬 <b>Авторизация чата</b>\n\n"
     "Команды в личке с другом:\n"
-    "• `.mute 5m` — мут\n"
-    "• `.unmute` — снять\n"
-    "• `.spam 50 привет` — спам\n"
-    "• `.autoreply привет = Привет!`\n"
-    "• `снос` — снос аккаунта\n\n"
-    "Или кнопка *🎛 Управление*."
+    "• <code>.mute 5m</code> — мут\n"
+    "• <code>.unmute</code> — снять\n"
+    "• <code>.spam 50 привет</code> — спам\n"
+    "• <code>.autoreply привет = Привет!</code>\n"
+    "• <code>снос</code> — снос аккаунта\n\n"
+    "Или кнопка <b>🎛 Управление</b>."
 )
 
 COMMAND_DETAILS = {
-    "mute": "*🔇 /mute*\n\nМут (ответом). `/mute 30m спам`",
-    "tmute": "*🔇 /tmute*\n\n`/tmute @user 10m причина`",
-    "unmute": "*🔊 /unmute*\n\nСнять мут (ответом).",
-    "ban": "*🔨 /ban*\n\nБан (ответом).",
-    "kick": "*👢 /kick*\n\nКик (ответом).",
-    "unban": "*♻️ /unban*\n\nСнять бан.",
-    "warn": "*⚠️ /warn*\n\nВарн (3 = автомут).",
-    "warns": "*📋 /warns*\n\nПоказать варны.",
-    "unwarn": "*🧹 /unwarn*\n\nСбросить варны.",
-    "mutelist": "*📜 /mutelist*\n\nСписок замученных.",
-    "unmuteall": "*🔓 /unmuteall*\n\nСнять мут со всех.",
-    "antiflood": "*🌊 /antiflood*\n\n`on|off|show|20 15 5m`",
-    "welcome": "*👋 /welcome*\n\n`on|off`",
-    "setwelcome": "*👋 /setwelcome*\n\n`{name}`, `{chat}`",
-    "addfilter": "*🚫 /addfilter*\n\nСтоп-слово.",
-    "delfilter": "*✅ /delfilter*\n\nУдалить.",
-    "setrules": "*📜 /setrules*\n\nПравила.",
-    "rules": "*📖 /rules*\n\nПоказать.",
-    "schedule": "*⏰ /schedule*\n\n`/schedule 09:00 текст`",
-    "delschedule": "*🗑 /delschedule*\n\nУдалить.",
-    "stats": "*📊 /stats*\n\nСтатистика.",
-    "demote": "*🧹 /demote*\n\nСнять админку.",
-    "business": "*💬 Авторизация чата*\n\nДля личек.",
-    "bmute": "*🔇 .mute*\n\n`.mute 5m`",
-    "bunmute": "*🔊 .unmute*\n\nСнять.",
-    "blist": "*📜 .businesslist*\n\nСписок.",
-    "bautoreply": "*💬 .autoreply*\n\n`.autoreply привет = Привет!`",
-    "bantiflood": "*🌊 .antiflood*\n\n`.antiflood 20 15 5m`",
-    "spam": f"*📨 .spam*\n\n`.spam <кол-во> <текст>`\nМаксимум: {SPAM_LIMIT}",
+    "mute": "🔇 <b>/mute</b>\n\nМут (ответом). <code>/mute 30m спам</code>",
+    "tmute": "🔇 <b>/tmute</b>\n\n<code>/tmute @user 10m причина</code>",
+    "unmute": "🔊 <b>/unmute</b>\n\nСнять мут (ответом).",
+    "ban": "🔨 <b>/ban</b>\n\nБан (ответом).",
+    "kick": "👢 <b>/kick</b>\n\nКик (ответом).",
+    "unban": "♻️ <b>/unban</b>\n\nСнять бан.",
+    "warn": "⚠️ <b>/warn</b>\n\nВарн (3 = автомут).",
+    "warns": "📋 <b>/warns</b>\n\nПоказать варны.",
+    "unwarn": "🧹 <b>/unwarn</b>\n\nСбросить варны.",
+    "mutelist": "📜 <b>/mutelist</b>\n\nСписок замученных.",
+    "unmuteall": "🔓 <b>/unmuteall</b>\n\nСнять мут со всех.",
+    "antiflood": "🌊 <b>/antiflood</b>\n\n<code>on|off|show|20 15 5m</code>",
+    "welcome": "👋 <b>/welcome</b>\n\n<code>on|off</code>",
+    "setwelcome": "👋 <b>/setwelcome</b>\n\n<code>{name}</code>, <code>{chat}</code>",
+    "addfilter": "🚫 <b>/addfilter</b>\n\nСтоп-слово.",
+    "delfilter": "✅ <b>/delfilter</b>\n\nУдалить.",
+    "setrules": "📜 <b>/setrules</b>\n\nПравила.",
+    "rules": "📖 <b>/rules</b>\n\nПоказать.",
+    "schedule": "⏰ <b>/schedule</b>\n\n<code>/schedule 09:00 текст</code>",
+    "delschedule": "🗑 <b>/delschedule</b>\n\nУдалить.",
+    "stats": "📊 <b>/stats</b>\n\nСтатистика.",
+    "demote": "🧹 <b>/demote</b>\n\nСнять админку.",
+    "business": "💬 <b>Авторизация чата</b>\n\nДля личек.",
+    "bmute": "🔇 <b>.mute</b>\n\n<code>.mute 5m</code>",
+    "bunmute": "🔊 <b>.unmute</b>\n\nСнять.",
+    "blist": "📜 <b>.businesslist</b>\n\nСписок.",
+    "bautoreply": "💬 <b>.autoreply</b>\n\n<code>.autoreply привет = Привет!</code>",
+    "bantiflood": "🌊 <b>.antiflood</b>\n\n<code>.antiflood 20 15 5m</code>",
+    "spam": f"📨 <b>.spam</b>\n\n<code>.spam &lt;кол-во&gt; &lt;текст&gt;</code>\nМаксимум: {SPAM_LIMIT}",
     "ttt": (
-        "*🎮 Крестики-нолики*\n\n"
-        "*В личке с ботом:* `.крестики 2` — против бота\n\n"
-        "*В группе:* ответь (реплаем) на друга и напиши `.крестики 2` — играете вдвоём.\n\n"
+        "🎮 <b>Крестики-нолики</b>\n\n"
+        "<b>В личке с ботом:</b> <code>.крестики 2</code> — против бота\n\n"
+        "<b>В группе:</b> ответь (реплаем) на друга и напиши "
+        "<code>.крестики 2</code> — играете вдвоём.\n\n"
         "Первый — ❌, второй — ⭕."
     ),
 }
 
 HOWTO_START = (
-    "🔌 *Как подключить бота*\n\n"
-    "👥 *В группе* — модерация\n\n"
-    "💬 *Авторизация чата* — управление личкой\n\n"
+    "🔌 <b>Как подключить бота</b>\n\n"
+    "👥 <b>В группе</b> — модерация\n\n"
+    "💬 <b>Авторизация чата</b> — управление личкой\n\n"
     "Выбери:"
 )
 
-HOWTO_GROUP = "👥 *Подключение в группу*\n\nШаги в @BotFather и настройках группы."
+HOWTO_GROUP = "👥 <b>Подключение в группу</b>\n\nШаги в @BotFather и настройках группы."
 HOWTO_BUSINESS = (
-    "💬 *Подключение Авторизации чата*\n\n"
+    "💬 <b>Подключение Авторизации чата</b>\n\n"
     "Настройки → Telegram Business → Чат-боты.\n"
     "Добавь бота и дай права."
 )
 
 
+async def safe_edit(q, text, **kwargs):
+    try:
+        await q.edit_message_text(text, **kwargs)
+    except BadRequest as e:
+        if "not modified" not in str(e).lower():
+            raise
+
+
+# ─── Howto ───
 async def howto_callback(update, context):
     q = update.callback_query
     await q.answer()
@@ -872,14 +1046,11 @@ async def howto_callback(update, context):
 
     if action == "group":
         back_kb = InlineKeyboardMarkup([
-            [btn("📱 @BotFather", url="https://t.me/BotFather")],
-            [btn("⬅️ Назад", callback_data="howto:start")],
-            [btn("🏠 В главное меню", callback_data="menu:main")],
+            [btn("📱 @BotFather", url="https://t.me/BotFather", style=ST_NAV)],
+            [btn("⬅️ Назад", callback_data="howto:start", style=ST_NAV)],
+            [btn("🏠 В главное меню", callback_data="menu:main", style=ST_NAV)],
         ])
-        try:
-            await q.edit_message_text(HOWTO_GROUP, parse_mode="Markdown", reply_markup=back_kb)
-        except Exception:
-            await q.edit_message_text(HOWTO_GROUP, reply_markup=back_kb)
+        await safe_edit(q, HOWTO_GROUP, parse_mode="HTML", reply_markup=back_kb)
         return
 
     if action == "business":
@@ -888,38 +1059,49 @@ async def howto_callback(update, context):
         except Exception:
             pass
         kb = InlineKeyboardMarkup([
-            [btn("🔗 Подключить", url="tg://settings/edit")],
-            [btn("⬅️ Назад", callback_data="howto:start")],
+            [btn("🔗 Подключить", url="tg://settings/edit", style=ST_OK)],
+            [btn("⬅️ Назад", callback_data="howto:start", style=ST_NAV)],
         ])
         try:
             await context.bot.send_photo(
                 chat_id=q.message.chat.id,
                 photo=HOWTO_PHOTO_URL,
                 caption=HOWTO_BUSINESS,
-                parse_mode="Markdown",
+                parse_mode="HTML",
                 reply_markup=kb)
         except Exception:
             await context.bot.send_message(
                 chat_id=q.message.chat.id, text=HOWTO_BUSINESS,
-                parse_mode="Markdown", reply_markup=kb)
+                parse_mode="HTML", reply_markup=kb)
         return
 
     back_kb = InlineKeyboardMarkup([
-        [btn("👥 В группу", callback_data="howto:group")],
-        [btn("💬 В авторизацию чата", callback_data="howto:business")],
-        [btn("🏠 В главное меню", callback_data="menu:main")],
+        [btn("👥 В группу", callback_data="howto:group", style=ST_NAV)],
+        [btn("💬 В авторизацию чата", callback_data="howto:business", style=ST_NAV)],
+        [btn("🏠 В главное меню", callback_data="menu:main", style=ST_NAV)],
     ])
-    try:
-        await q.edit_message_text(HOWTO_START, parse_mode="Markdown", reply_markup=back_kb)
-    except Exception:
-        await q.edit_message_text(HOWTO_START, reply_markup=back_kb)
+    await safe_edit(q, HOWTO_START, parse_mode="HTML", reply_markup=back_kb)
 
 
+# ─── Меню ───
 async def start(update, context):
     if not update.message:
         return
-    await update.message.reply_text(MENU_GREETING, parse_mode="Markdown",
+    await update.message.reply_text(MENU_GREETING, parse_mode="HTML",
         reply_markup=main_menu_keyboard())
+
+
+TITLES = {
+    "menu:main": "🏠 <b>Главное меню</b>",
+    "menu:commands": "📋 <b>Команды</b>",
+    "menu:cmd_group": "👥 <b>Команды для групп</b>",
+    "menu:cmd_business": "💬 <b>Команды для личных чатов</b>",
+    "menu:games": "🎮 <b>Игры</b>",
+    "menu:rules": "📖 <b>Правила чата</b>",
+    "menu:help": "❓ <b>Помощь</b>",
+    "menu:stats": "📊 <b>Статистика</b>",
+    "menu:business": "💬 <b>Авторизация чата</b>",
+}
 
 
 async def menu_callback(update, context):
@@ -940,84 +1122,88 @@ async def menu_callback(update, context):
     await q.answer()
 
     if data == "menu:main":
-        await q.edit_message_text(MENU_GREETING, parse_mode="Markdown",
+        await safe_edit(q, MENU_GREETING, parse_mode="HTML",
             reply_markup=main_menu_keyboard())
         return
     if data == "menu:commands":
-        await q.edit_message_text(MENU_COMMANDS_HEADER, parse_mode="Markdown",
+        await safe_edit(q, MENU_COMMANDS_HEADER, parse_mode="HTML",
             reply_markup=commands_category_keyboard())
         return
     if data == "menu:cmd_group":
-        await q.edit_message_text("*👥 Команды для групп*",
-            parse_mode="Markdown", reply_markup=group_commands_keyboard())
+        await safe_edit(q, TITLES["menu:cmd_group"],
+            parse_mode="HTML", reply_markup=group_commands_keyboard())
         return
     if data == "menu:cmd_business":
-        await q.edit_message_text("*💬 Команды для личных чатов*",
-            parse_mode="Markdown", reply_markup=business_commands_keyboard())
+        await safe_edit(q, TITLES["menu:cmd_business"],
+            parse_mode="HTML", reply_markup=business_commands_keyboard())
         return
     if data == "menu:games":
-        await q.edit_message_text("*🎮 Игры*",
-            parse_mode="Markdown", reply_markup=games_keyboard())
+        await safe_edit(q, TITLES["menu:games"],
+            parse_mode="HTML", reply_markup=games_keyboard())
         return
     if data.startswith("cmd:"):
         key = data.split(":", 1)[1]
         text = COMMAND_DETAILS.get(key, "Нет информации.")
         if key == "ttt":
             back_to = "menu:games"
-        elif key in ("mute","tmute","unmute","ban","kick","unban","warn","warns",
-                     "unwarn","mutelist","unmuteall","antiflood","welcome",
-                     "setwelcome","addfilter","delfilter","setrules","rules",
-                     "schedule","delschedule","stats","demote"):
+        elif key in ("mute", "tmute", "unmute", "ban", "kick", "unban", "warn",
+                     "warns", "unwarn", "mutelist", "unmuteall", "antiflood",
+                     "welcome", "setwelcome", "addfilter", "delfilter",
+                     "setrules", "rules", "schedule", "delschedule",
+                     "stats", "demote"):
             back_to = "menu:cmd_group"
         else:
             back_to = "menu:cmd_business"
         back = InlineKeyboardMarkup([
-            [btn("⬅️ К списку", callback_data=back_to)],
-            [btn("🏠 В главное меню", callback_data="menu:main")],
+            [btn("⬅️ К списку", callback_data=back_to, style=ST_NAV)],
+            [btn("🏠 В главное меню", callback_data="menu:main", style=ST_NAV)],
         ])
-        try:
-            await q.edit_message_text(text, parse_mode="Markdown", reply_markup=back)
-        except Exception:
-            await q.edit_message_text(text, reply_markup=back)
+        await safe_edit(q, text, parse_mode="HTML", reply_markup=back)
         return
     if data == "menu:rules":
         chat_id = q.message.chat.id
         text = rules_text.get(chat_id) or "Правила не заданы."
-        await q.edit_message_text(f"*Правила чата*\n\n{text}",
-            parse_mode="Markdown", reply_markup=main_menu_keyboard())
+        await safe_edit(q, f"📖 <b>Правила чата</b>\n\n{text}",
+            parse_mode="HTML", reply_markup=main_menu_keyboard())
         return
     if data == "menu:help":
-        await q.edit_message_text(MENU_HELP, parse_mode="Markdown",
+        await safe_edit(q, MENU_HELP, parse_mode="HTML",
             reply_markup=main_menu_keyboard())
         return
     if data == "menu:stats":
-        text = ("*📊 Статистика:*\n"
+        text = ("📊 <b>Статистика</b>\n\n"
             f"• Мутов: {stats['mutes']}\n"
             f"• Банов: {stats['bans']}\n"
             f"• Киков: {stats['kicks']}\n"
-            f"• Варнов: {stats['warns']}")
-        await q.edit_message_text(text, parse_mode="Markdown",
+            f"• Варнов: {stats['warns']}\n"
+            f"• Удалено: {stats['deleted']}\n"
+            f"• Business удалено: {stats['business_deleted']}\n"
+            f"• Антифлуд: {stats['antiflood_triggers']}\n"
+            f"• Спам: {stats['spam_sent']}\n"
+            f"• Игр: {stats['ttt_games']}")
+        await safe_edit(q, text, parse_mode="HTML",
             reply_markup=main_menu_keyboard())
         return
     if data == "menu:business":
-        await q.edit_message_text(MENU_BUSINESS, parse_mode="Markdown",
+        await safe_edit(q, MENU_BUSINESS, parse_mode="HTML",
             reply_markup=main_menu_keyboard())
         return
 
 
+# ─── Снос ───
 async def do_snos(update, context):
     msg = update.message
     if not msg or not msg.from_user:
         return
     author_id = msg.from_user.id
     kb = InlineKeyboardMarkup([[
-        btn("✅ Подтвердить", callback_data=f"snos:yes:{author_id}", style="danger"),
-        btn("❌ Отменить", callback_data=f"snos:no:{author_id}", style="danger"),
+        btn("✅ Подтвердить", callback_data=f"snos:yes:{author_id}", style=ST_OK),
+        btn("❌ Отменить", callback_data=f"snos:no:{author_id}", style=ST_ACTION),
     ]])
     await msg.reply_text(
-        "⚠️ *Подтвердите снос аккаунта.*\n\n"
+        "⚠️ <b>Подтвердите снос аккаунта.</b>\n\n"
         "Это действие нельзя отменить!",
-        parse_mode="Markdown", reply_markup=kb)
+        parse_mode="HTML", reply_markup=kb)
 
 
 async def snos_callback(update, context):
@@ -1047,9 +1233,10 @@ async def snos_callback(update, context):
             if business_connection_id:
                 await context.bot.edit_message_text(
                     chat_id=chat_id, message_id=message_id, text=text,
-                    parse_mode="Markdown", business_connection_id=business_connection_id)
+                    parse_mode="HTML",
+                    business_connection_id=business_connection_id)
             else:
-                await q.edit_message_text(text, parse_mode="Markdown")
+                await q.edit_message_text(text, parse_mode="HTML")
         except Exception:
             pass
 
@@ -1057,7 +1244,7 @@ async def snos_callback(update, context):
         await edit("❌ Снос был отменён.")
         return
     if action == "yes":
-        await edit("⚙️ *Процесс сноса аккаунта запущен...*")
+        await edit("⚙️ <b>Процесс сноса аккаунта запущен…</b>")
         for p in range(1, 101):
             try:
                 if business_connection_id:
@@ -1070,25 +1257,26 @@ async def snos_callback(update, context):
             except Exception:
                 pass
             await asyncio.sleep(0.15)
-        final = ("✅ *Снос аккаунта прошёл успешно.*\n\n"
+        final = ("✅ <b>Снос аккаунта прошёл успешно.</b>\n\n"
                  "Аккаунт будет снесён в течение 1 часа.")
         try:
             if business_connection_id:
                 await context.bot.send_message(
-                    chat_id=chat_id, text=final, parse_mode="Markdown",
+                    chat_id=chat_id, text=final, parse_mode="HTML",
                     business_connection_id=business_connection_id)
             else:
                 await context.bot.send_message(
-                    chat_id=chat_id, text=final, parse_mode="Markdown")
+                    chat_id=chat_id, text=final, parse_mode="HTML")
         except Exception:
             pass
         return
 
 
+# ─── Business UI ───
 def business_menu_keyboard():
     return InlineKeyboardMarkup([
-        [btn("💬 Мои авторизованные чаты", callback_data="biz:list", style="danger")],
-        [btn("⬅️ В главное меню", callback_data="menu:main", style="danger")],
+        [btn("💬 Мои авторизованные чаты", callback_data="biz:list", style=ST_ACTION)],
+        [btn("⬅️ В главное меню", callback_data="menu:main", style=ST_NAV)],
     ])
 
 
@@ -1100,25 +1288,34 @@ def biz_chat_keyboard(connection_id, chat_id):
     active_time = is_muted and until is not None
     active_forever = is_muted and until is None
     any_mute = is_muted
-    time_style = "success" if active_time else "danger"
+    time_style = ST_OK if active_time else ST_ACTION
     time_5m_text = "✅ Мут 5 мин" if active_time else "🔇 Мут 5 мин"
     time_1h_text = "✅ Мут 1 час" if active_time else "🔇 Мут 1 час"
-    forever_style = "success" if active_forever else "danger"
+    forever_style = ST_OK if active_forever else ST_ACTION
     forever_text = "✅ Мут навсегда" if active_forever else "🔇 Мут навсегда"
-    unmute_style = "success" if any_mute else "danger"
+    if active_time:
+        left = max(int((until - datetime.now(timezone.utc)).total_seconds()), 0)
+        unmute_text = f"🔊 Размут (осталось {format_duration(left)})"
+        unmute_style = ST_OK
+    elif any_mute:
+        unmute_text = "🔊 Размут"
+        unmute_style = ST_OK
+    else:
+        unmute_text = "🔊 Размут"
+        unmute_style = ST_ACTION
     afl_on = connection_id in antiflood_business
     afl_text = "🌊 Антифлуд ✅" if afl_on else "🌊 Антифлуд"
-    afl_style = "success" if afl_on else "primary"
+    afl_style = ST_OK if afl_on else ST_NAV
 
     return InlineKeyboardMarkup([
         [btn(time_5m_text, callback_data=f"biz:mute:{cid_short}:{chat_id}:5m", style=time_style),
          btn(time_1h_text, callback_data=f"biz:mute:{cid_short}:{chat_id}:1h", style=time_style)],
         [btn(forever_text, callback_data=f"biz:mute:{cid_short}:{chat_id}:forever", style=forever_style)],
-        [btn("🔊 Размут", callback_data=f"biz:unmute:{cid_short}:{chat_id}", style=unmute_style)],
-        [btn("📨 Спам", callback_data=f"biz:spam:{cid_short}:{chat_id}", style="danger"),
+        [btn(unmute_text, callback_data=f"biz:unmute:{cid_short}:{chat_id}", style=unmute_style)],
+        [btn("📨 Спам", callback_data=f"biz:spam:{cid_short}:{chat_id}", style=ST_ACTION),
          btn(afl_text, callback_data=f"biz:antiflood:{cid_short}:{chat_id}", style=afl_style)],
-        [btn("⚙️ Снос", callback_data=f"biz:snos:{cid_short}:{chat_id}", style="danger")],
-        [btn("⬅️ К списку", callback_data="biz:list", style="danger")],
+        [btn("⚙️ Снос", callback_data=f"biz:snos:{cid_short}:{chat_id}", style=ST_ACTION)],
+        [btn("⬅️ К списку", callback_data="biz:list", style=ST_NAV)],
     ])
 
 
@@ -1129,39 +1326,39 @@ async def biz_show_chats(update, context, edit=False):
         text = ("❌ Нет подключённых авторизованных чатов.\n\n"
                 "Подключи: Настройки → Telegram Business → Чат-боты.")
         if edit and update.callback_query:
-            await update.callback_query.edit_message_text(text,
-                reply_markup=business_menu_keyboard())
+            await update.callback_query.edit_message_text(
+                text, reply_markup=business_menu_keyboard())
         else:
-            await update.message.reply_text(text,
-                reply_markup=business_menu_keyboard())
+            await update.message.reply_text(
+                text, reply_markup=business_menu_keyboard())
         return
     chats = business_chats.get(connection_id, {})
     if not chats:
         text = "📭 Пока нет чатов."
         if edit and update.callback_query:
-            await update.callback_query.edit_message_text(text,
-                reply_markup=business_menu_keyboard())
+            await update.callback_query.edit_message_text(
+                text, reply_markup=business_menu_keyboard())
         else:
-            await update.message.reply_text(text,
-                reply_markup=business_menu_keyboard())
+            await update.message.reply_text(
+                text, reply_markup=business_menu_keyboard())
         return
     rows = []
     for chat_id, name in chats.items():
         short = connection_id[:8]
         is_muted = (connection_id, chat_id) in muted_business
-        style = "success" if is_muted else "danger"
+        style = ST_OK if is_muted else ST_ACTION
         prefix = "✅ " if is_muted else "💬 "
         rows.append([btn(f"{prefix}{name}",
                          callback_data=f"biz:open:{short}:{chat_id}", style=style)])
-    rows.append([btn("⬅️ В главное меню", callback_data="menu:main", style="danger")])
+    rows.append([btn("⬅️ В главное меню", callback_data="menu:main", style=ST_NAV)])
     kb = InlineKeyboardMarkup(rows)
-    text = f"*💬 Авторизованные чаты ({len(chats)}):*"
+    text = f"💬 <b>Авторизованные чаты ({len(chats)})</b>"
     if edit and update.callback_query:
-        await update.callback_query.edit_message_text(text,
-            parse_mode="Markdown", reply_markup=kb)
+        await update.callback_query.edit_message_text(
+            text, parse_mode="HTML", reply_markup=kb)
     else:
-        await update.message.reply_text(text,
-            parse_mode="Markdown", reply_markup=kb)
+        await update.message.reply_text(
+            text, parse_mode="HTML", reply_markup=kb)
 
 
 async def biz_handle_callback(update, context):
@@ -1181,23 +1378,21 @@ async def biz_handle_callback(update, context):
         _, _, short, chat_id_str = parts
         connection_id = find_connection_by_short(user.id, short)
         if not connection_id:
-            await q.edit_message_text("❌ Чат не найден.")
+            await safe_edit(q, "❌ Чат не найден.")
             return
         chat_id = int(chat_id_str)
         name = business_chats.get(connection_id, {}).get(chat_id, str(chat_id))
-        status = ""
         if (connection_id, chat_id) in muted_business:
             until = muted_business[(connection_id, chat_id)]
             if until:
                 left = int((until - datetime.now(timezone.utc)).total_seconds())
-                status = f"\n\n✅ *Мут:* {format_duration(max(left, 0))}"
+                status = f"\n\n✅ <b>Мут:</b> {format_duration(max(left, 0))}"
             else:
-                status = "\n\n✅ *Мут:* навсегда"
+                status = "\n\n✅ <b>Мут:</b> навсегда"
         else:
-            status = "\n\n❌ *Мут не активен*"
-        await q.edit_message_text(
-            f"*💬 Чат с {name}*{status}",
-            parse_mode="Markdown",
+            status = "\n\n❌ <b>Мут не активен</b>"
+        await safe_edit(q, f"💬 <b>Чат с {esc(name)}</b>{status}",
+            parse_mode="HTML",
             reply_markup=biz_chat_keyboard(connection_id, chat_id))
         return
     if data.startswith("biz:mute:"):
@@ -1218,13 +1413,13 @@ async def biz_handle_callback(update, context):
             until = datetime.now(timezone.utc) + timedelta(seconds=seconds)
             dur_text = format_duration(seconds)
         muted_business[(connection_id, chat_id)] = until
+        mark_dirty()
         save_state()
         if until:
             schedule_business_unmute(context, connection_id, chat_id, until)
         name = business_chats.get(connection_id, {}).get(chat_id, str(chat_id))
-        await q.edit_message_text(
-            f"✅ Мут на {dur_text} для *{name}*.",
-            parse_mode="Markdown",
+        await safe_edit(q, f"✅ Мут на {dur_text} для <b>{esc(name)}</b>.",
+            parse_mode="HTML",
             reply_markup=biz_chat_keyboard(connection_id, chat_id))
         return
     if data.startswith("biz:unmute:"):
@@ -1238,11 +1433,11 @@ async def biz_handle_callback(update, context):
             return
         chat_id = int(chat_id_str)
         muted_business.pop((connection_id, chat_id), None)
+        mark_dirty()
         save_state()
         name = business_chats.get(connection_id, {}).get(chat_id, str(chat_id))
-        await q.edit_message_text(
-            f"🔊 Мут снят с *{name}*.",
-            parse_mode="Markdown",
+        await safe_edit(q, f"🔊 Мут снят с <b>{esc(name)}</b>.",
+            parse_mode="HTML",
             reply_markup=biz_chat_keyboard(connection_id, chat_id))
         return
     if data.startswith("biz:spam:"):
@@ -1256,15 +1451,15 @@ async def biz_handle_callback(update, context):
             return
         chat_id = int(chat_id_str)
         pending_action[user.id] = {
-            "action": "spam", "connection_id": connection_id, "chat_id": chat_id}
+            "action": "spam", "connection_id": connection_id,
+            "chat_id": chat_id, "created": time.time()}
         name = business_chats.get(connection_id, {}).get(chat_id, str(chat_id))
         cancel_kb = InlineKeyboardMarkup([[
-            btn("❌ Отмена", callback_data=f"biz:open:{short}:{chat_id}", style="danger")]])
-        await q.edit_message_text(
-            f"📨 *Спам в чат с {name}*\n\n"
-            f"Напиши: `<кол-во> <текст>`\n"
+            btn("❌ Отмена", callback_data=f"biz:open:{short}:{chat_id}", style=ST_ACTION)]])
+        await safe_edit(q, f"📨 <b>Спам в чат с {esc(name)}</b>\n\n"
+            f"Напиши: <code>&lt;кол-во&gt; &lt;текст&gt;</code>\n"
             f"Максимум: {SPAM_LIMIT}",
-            parse_mode="Markdown", reply_markup=cancel_kb)
+            parse_mode="HTML", reply_markup=cancel_kb)
         return
     if data.startswith("biz:antiflood:"):
         await q.answer()
@@ -1276,24 +1471,23 @@ async def biz_handle_callback(update, context):
         if not connection_id:
             return
         chat_id = int(chat_id_str)
+        name = business_chats.get(connection_id, {}).get(chat_id, str(chat_id))
         if connection_id in antiflood_business:
             antiflood_business.pop(connection_id, None)
+            mark_dirty()
             save_state()
-            name = business_chats.get(connection_id, {}).get(chat_id, str(chat_id))
-            await q.edit_message_text(
-                f"🌊 Антифлуд для *{name}* выключен.",
-                parse_mode="Markdown",
+            await safe_edit(q, f"🌊 Антифлуд для <b>{esc(name)}</b> выключен.",
+                parse_mode="HTML",
                 reply_markup=biz_chat_keyboard(connection_id, chat_id))
         else:
             antiflood_business[connection_id] = dict(ANTIFLOOD_BUSINESS_DEFAULT)
+            mark_dirty()
             save_state()
             d = ANTIFLOOD_BUSINESS_DEFAULT
-            name = business_chats.get(connection_id, {}).get(chat_id, str(chat_id))
-            await q.edit_message_text(
-                f"🌊 Антифлуд для *{name}* включён.\n"
+            await safe_edit(q, f"🌊 Антифлуд для <b>{esc(name)}</b> включён.\n"
                 f"Лимит: {d['limit']} / {d['window']} сек.\n"
                 f"Мут: {format_duration(d['mute_seconds'])}",
-                parse_mode="Markdown",
+                parse_mode="HTML",
                 reply_markup=biz_chat_keyboard(connection_id, chat_id))
         return
     if data.startswith("biz:snos:"):
@@ -1308,14 +1502,14 @@ async def biz_handle_callback(update, context):
         chat_id = int(chat_id_str)
         author_id = user.id
         kb = InlineKeyboardMarkup([[
-            btn("✅ Подтвердить", callback_data=f"snos:yes:{author_id}", style="danger"),
-            btn("❌ Отменить", callback_data=f"snos:no:{author_id}", style="danger"),
+            btn("✅ Подтвердить", callback_data=f"snos:yes:{author_id}", style=ST_OK),
+            btn("❌ Отменить", callback_data=f"snos:no:{author_id}", style=ST_ACTION),
         ]])
         try:
             await context.bot.send_message(
                 chat_id=chat_id,
-                text="⚠️ *Подтвердите снос.*\n\nЭто действие нельзя отменить!",
-                parse_mode="Markdown",
+                text="⚠️ <b>Подтвердите снос.</b>\n\nЭто действие нельзя отменить!",
+                parse_mode="HTML",
                 business_connection_id=connection_id,
                 reply_markup=kb)
         except Exception:
@@ -1337,7 +1531,8 @@ async def biz_handle_text(update, context):
     chat_id = action["chat_id"]
     args = (msg.text or "").strip().split()
     if len(args) < 2 or not args[0].isdigit():
-        await msg.reply_text("❌ Формат: `<кол-во> <текст>`", parse_mode="Markdown")
+        await msg.reply_text("❌ Формат: <code>&lt;кол-во&gt; &lt;текст&gt;</code>",
+            parse_mode="HTML")
         return True
     count = int(args[0])
     text = " ".join(args[1:])
@@ -1346,16 +1541,35 @@ async def biz_handle_text(update, context):
     if count > SPAM_LIMIT:
         count = SPAM_LIMIT
     pending_action.pop(user.id, None)
-    await msg.reply_text(f"🚀 Отправляю {count} сообщений...")
+    await msg.reply_text(f"🚀 Отправляю {count} сообщений…")
+    try:
+        progress_msg = await context.bot.send_message(
+            chat_id=chat_id,
+            text=f"📨 Спам: 0/{count} {progress_bar(0, count)}",
+            business_connection_id=connection_id)
+        progress_id = progress_msg.message_id
+    except Exception:
+        progress_id = None
     sent = 0
-    for _ in range(count):
+    for i in range(count):
         try:
             await context.bot.send_message(chat_id=chat_id, text=text,
                 business_connection_id=connection_id)
             sent += 1
+            stats["spam_sent"] += 1
         except Exception:
             break
+        if progress_id and (i % 5 == 0 or i == count - 1):
+            try:
+                await context.bot.edit_message_text(
+                    chat_id=chat_id, message_id=progress_id,
+                    text=f"📨 Спам: {sent}/{count} {progress_bar(sent, count)}",
+                    business_connection_id=connection_id)
+            except Exception:
+                pass
         await asyncio.sleep(0.3)
+    mark_dirty()
+    save_state()
     await msg.reply_text(f"✅ Отправлено: {sent} из {count}.")
     return True
 
@@ -1370,7 +1584,7 @@ async def demote(update, context):
     if msg.reply_to_message and msg.reply_to_message.from_user:
         target_id = msg.reply_to_message.from_user.id
     elif args:
-        target_id = resolve_target(update.effective_chat.id, args[0])
+        target_id = await resolve_target_async(context, update.effective_chat.id, args[0])
     if not target_id:
         await msg.reply_text("Использование: /demote (ответом)")
         return
@@ -1383,7 +1597,7 @@ async def demote(update, context):
             can_invite_users=False, can_pin_messages=False)
         await msg.reply_text("🧹 Снят с администраторов.")
     except Exception as e:
-        await msg.reply_text(f"⚠️ Ошибка: {e}")
+        await msg.reply_text(f"⚠️ Ошибка: {esc(e)}", parse_mode="HTML")
 
 
 async def tmute(update, context):
@@ -1394,7 +1608,7 @@ async def tmute(update, context):
     if len(args) < 1:
         await msg.reply_text("Использование: /tmute @user 10m причина")
         return
-    target_id = resolve_target(update.effective_chat.id, args[0])
+    target_id = await resolve_target_async(context, update.effective_chat.id, args[0])
     if target_id is None:
         await msg.reply_text("❌ Пользователь не найден.")
         return
@@ -1417,18 +1631,20 @@ async def tmute(update, context):
             permissions=mute_permissions(), until_date=until_date)
         muted_groups[(update.effective_chat.id, target_id)] = until_date
         stats["mutes"] += 1
+        mark_dirty()
         save_state()
         if until_date:
             schedule_group_unmute(context, update.effective_chat.id, target_id, until_date)
-        text = f"🔇 {name} замучен на {duration_text}"
-        if reason:
-            text += f"\nПричина: {reason}"
+        text = moderation_card("🔇", "Замучен", name,
+                               duration=duration_text, reason=reason or None)
         kb = InlineKeyboardMarkup([[
-            btn("Размутить", callback_data=f"unmute:{update.effective_chat.id}:{target_id}", style="success"),
-            btn("Забанить", callback_data=f"ban:{update.effective_chat.id}:{target_id}", style="danger")]])
-        await msg.reply_text(text, reply_markup=kb)
+            btn("Размутить", callback_data=f"unmute:{update.effective_chat.id}:{target_id}", style=ST_OK),
+            btn("Забанить", callback_data=f"ban:{update.effective_chat.id}:{target_id}", style=ST_ACTION)]])
+        await msg.reply_text(text, parse_mode="HTML", reply_markup=kb)
+        await log_moderation(context, "МУТ", update.effective_chat.id,
+                             target_id, update.effective_user.id, reason or "")
     except Exception as e:
-        await msg.reply_text(f"⚠️ Ошибка: {e}")
+        await msg.reply_text(f"⚠️ Ошибка: {esc(e)}", parse_mode="HTML")
 
 
 async def setwelcome(update, context):
@@ -1438,6 +1654,7 @@ async def setwelcome(update, context):
         await update.message.reply_text("Использование: /setwelcome текст")
         return
     welcome_texts[update.effective_chat.id] = " ".join(context.args)
+    mark_dirty()
     save_state()
     await update.message.reply_text("✅ Сохранено. Включи: /welcome on")
 
@@ -1446,6 +1663,7 @@ async def resetwelcome(update, context):
     if not await is_admin(update, context):
         return
     welcome_texts.pop(update.effective_chat.id, None)
+    mark_dirty()
     save_state()
     await update.message.reply_text("✅ Сброшено.")
 
@@ -1476,18 +1694,20 @@ async def group_mute(update, context):
             permissions=mute_permissions(), until_date=until_date)
         muted_groups[(update.effective_chat.id, target.id)] = until_date
         stats["mutes"] += 1
+        mark_dirty()
         save_state()
         if until_date:
             schedule_group_unmute(context, update.effective_chat.id, target.id, until_date)
-        text = f"🔇 {target.full_name} замучен на {duration_text}"
-        if reason:
-            text += f"\nПричина: {reason}"
+        text = moderation_card("🔇", "Замучен", target.full_name,
+                               duration=duration_text, reason=reason or None)
         kb = InlineKeyboardMarkup([[
-            btn("Размутить", callback_data=f"unmute:{update.effective_chat.id}:{target.id}", style="success"),
-            btn("Забанить", callback_data=f"ban:{update.effective_chat.id}:{target.id}", style="danger")]])
-        await msg.reply_text(text, reply_markup=kb)
+            btn("Размутить", callback_data=f"unmute:{update.effective_chat.id}:{target.id}", style=ST_OK),
+            btn("Забанить", callback_data=f"ban:{update.effective_chat.id}:{target.id}", style=ST_ACTION)]])
+        await msg.reply_text(text, parse_mode="HTML", reply_markup=kb)
+        await log_moderation(context, "МУТ", update.effective_chat.id,
+                             target.id, update.effective_user.id, reason or "")
     except Exception as e:
-        await msg.reply_text(f"Ошибка: {e}")
+        await msg.reply_text(f"Ошибка: {esc(e)}", parse_mode="HTML")
 
 
 async def group_unmute(update, context):
@@ -1500,7 +1720,7 @@ async def group_unmute(update, context):
     if msg.reply_to_message and msg.reply_to_message.from_user:
         target_id = msg.reply_to_message.from_user.id
     elif context.args:
-        target_id = resolve_target(update.effective_chat.id, context.args[0])
+        target_id = await resolve_target_async(context, update.effective_chat.id, context.args[0])
     if not target_id:
         await msg.reply_text("Использование: «Снять мут» (ответом) | @username | ID")
         return
@@ -1514,10 +1734,11 @@ async def group_unmute(update, context):
             chat_id=update.effective_chat.id, user_id=target_id,
             permissions=full_permissions())
         muted_groups.pop((update.effective_chat.id, target_id), None)
+        mark_dirty()
         save_state()
-        await msg.reply_text(f"🔊 Мут снят с {name}.")
+        await msg.reply_text(f"🔊 Мут снят с {esc(name)}.", parse_mode="HTML")
     except Exception as e:
-        await msg.reply_text(f"Ошибка: {e}")
+        await msg.reply_text(f"Ошибка: {esc(e)}", parse_mode="HTML")
 
 
 async def group_ban(update, context):
@@ -1531,10 +1752,15 @@ async def group_ban(update, context):
     try:
         await context.bot.ban_chat_member(chat_id=update.effective_chat.id, user_id=target.id)
         stats["bans"] += 1
+        mark_dirty()
         save_state()
-        await msg.reply_text(f"🔨 {target.full_name} забанен.")
+        await msg.reply_text(
+            moderation_card("🔨", "Забанен", target.full_name),
+            parse_mode="HTML")
+        await log_moderation(context, "БАН", update.effective_chat.id,
+                             target.id, update.effective_user.id)
     except Exception as e:
-        await msg.reply_text(f"Ошибка: {e}")
+        await msg.reply_text(f"Ошибка: {esc(e)}", parse_mode="HTML")
 
 
 async def group_kick(update, context):
@@ -1549,10 +1775,15 @@ async def group_kick(update, context):
         await context.bot.ban_chat_member(chat_id=update.effective_chat.id, user_id=target.id)
         await context.bot.unban_chat_member(chat_id=update.effective_chat.id, user_id=target.id)
         stats["kicks"] += 1
+        mark_dirty()
         save_state()
-        await msg.reply_text(f"👢 {target.full_name} кикнут.")
+        await msg.reply_text(
+            moderation_card("👢", "Кикнут", target.full_name),
+            parse_mode="HTML")
+        await log_moderation(context, "КИК", update.effective_chat.id,
+                             target.id, update.effective_user.id)
     except Exception as e:
-        await msg.reply_text(f"Ошибка: {e}")
+        await msg.reply_text(f"Ошибка: {esc(e)}", parse_mode="HTML")
 
 
 async def group_unban(update, context):
@@ -1569,9 +1800,9 @@ async def group_unban(update, context):
         return
     try:
         await context.bot.unban_chat_member(chat_id=update.effective_chat.id, user_id=target_id)
-        await msg.reply_text(f"♻️ {target_id} разбанен.")
+        await msg.reply_text(f"♻️ <code>{target_id}</code> разбанен.", parse_mode="HTML")
     except Exception as e:
-        await msg.reply_text(f"Ошибка: {e}")
+        await msg.reply_text(f"Ошибка: {esc(e)}", parse_mode="HTML")
 
 
 async def group_warn(update, context):
@@ -1587,10 +1818,11 @@ async def group_warn(update, context):
     warns[key] = warns.get(key, 0) + 1
     stats["warns"] += 1
     count = warns[key]
+    mark_dirty()
     save_state()
-    text = f"⚠️ {target.full_name} ({count}/3)."
+    text = f"⚠️ <b>Варн</b> <i>{esc(target.full_name)}</i> ({count}/3)"
     if reason:
-        text += f"\nПричина: {reason}"
+        text += f"\n📝 {esc(reason)}"
     if count >= 3:
         until = datetime.now(timezone.utc) + timedelta(hours=1)
         try:
@@ -1599,12 +1831,15 @@ async def group_warn(update, context):
                 permissions=mute_permissions(), until_date=until)
             muted_groups[(update.effective_chat.id, target.id)] = until
             warns[key] = 0
+            mark_dirty()
             save_state()
             schedule_group_unmute(context, update.effective_chat.id, target.id, until)
             text += "\n🔇 Автомут на 1 час."
         except Exception:
             pass
-    await msg.reply_text(text)
+    await msg.reply_text(text, parse_mode="HTML")
+    await log_moderation(context, "ВАРН", update.effective_chat.id,
+                         target.id, update.effective_user.id, reason or "")
 
 
 async def group_unwarn(update, context):
@@ -1615,8 +1850,10 @@ async def group_unwarn(update, context):
         return
     target = msg.reply_to_message.from_user
     warns.pop((update.effective_chat.id, target.id), None)
+    mark_dirty()
     save_state()
-    await msg.reply_text(f"🧹 Варны {target.full_name} сброшены.")
+    await msg.reply_text(f"🧹 Варны {esc(target.full_name)} сброшены.",
+                         parse_mode="HTML")
 
 
 async def group_warns(update, context):
@@ -1627,7 +1864,8 @@ async def group_warns(update, context):
         return
     target = msg.reply_to_message.from_user
     count = warns.get((update.effective_chat.id, target.id), 0)
-    await msg.reply_text(f"📋 У {target.full_name}: {count}/3")
+    await msg.reply_text(f"📋 У {esc(target.full_name)}: {count}/3",
+                         parse_mode="HTML")
 
 
 async def mutelist(update, context):
@@ -1638,16 +1876,16 @@ async def mutelist(update, context):
     if not items:
         await update.message.reply_text("📜 Список пуст.")
         return
-    lines = ["*📜 Замученные:*"]
+    lines = ["📜 <b>Замученные</b>"]
     for uid, until in items:
         try:
             m = await update.effective_chat.get_member(uid)
             name = m.user.full_name
         except Exception:
             name = str(uid)
-        when = format_duration(int((until - datetime.now(timezone.utc)).total_seconds())) if until else "навсегда"
-        lines.append(f"• {name} — {when}")
-    await update.message.reply_text("\n".join(lines), parse_mode="Markdown")
+        when = format_duration(max(int((until - datetime.now(timezone.utc)).total_seconds()), 0)) if until else "навсегда"
+        lines.append(f"• {esc(name)} — {when}")
+    await update.message.reply_text("\n".join(lines), parse_mode="HTML")
 
 
 async def unmuteall(update, context):
@@ -1665,6 +1903,7 @@ async def unmuteall(update, context):
             count += 1
         except Exception:
             pass
+    mark_dirty()
     save_state()
     await update.message.reply_text(f"🔊 Снят мут со всех: {count}.")
 
@@ -1673,12 +1912,27 @@ async def stats_cmd(update, context):
     if not await is_admin(update, context):
         return
     await update.message.reply_text(
-        f"*📊 Статистика:*\n"
+        f"📊 <b>Статистика</b>\n\n"
         f"• Мутов: {stats['mutes']}\n"
         f"• Банов: {stats['bans']}\n"
         f"• Киков: {stats['kicks']}\n"
-        f"• Варнов: {stats['warns']}",
-        parse_mode="Markdown")
+        f"• Варнов: {stats['warns']}\n"
+        f"• Удалено: {stats['deleted']}\n"
+        f"• Business удалено: {stats['business_deleted']}\n"
+        f"• Антифлуд: {stats['antiflood_triggers']}\n"
+        f"• Спам: {stats['spam_sent']}\n"
+        f"• Игр: {stats['ttt_games']}",
+        parse_mode="HTML")
+
+
+async def stats_reset(update, context):
+    if not await is_admin(update, context):
+        return
+    for k in stats:
+        stats[k] = 0
+    mark_dirty()
+    save_state(force=True)
+    await update.message.reply_text("📊 Статистика сброшена.")
 
 
 async def online_cmd(update, context):
@@ -1693,38 +1947,38 @@ async def online_cmd(update, context):
     online_day = sum(1 for d in user_activity.values() if d["last_seen"] >= day_ago)
     total_messages = sum(d["msg_count"] for d in user_activity.values())
     await msg.reply_text(
-        f"📊 *Онлайн*\n\n"
+        f"📊 <b>Онлайн</b>\n\n"
         f"👥 Всего: {total}\n"
         f"🟢 Час: {online_hour}\n"
         f"📅 День: {online_day}\n"
         f"✉️ Сообщений: {total_messages}",
-        parse_mode="Markdown")
+        parse_mode="HTML")
 
 
 async def support_cmd(update, context):
     if not update.message:
         return
     kb = InlineKeyboardMarkup([
-        [btn(f"🆘 @{SUPPORT_USERNAME}", url=SUPPORT_URL, style="success")],
-        [btn("📢 Наш канал", url=NEWS_CHANNEL_URL)],
-        [btn("🏠 В меню", callback_data="menu:main")],
+        [btn(f"🆘 @{SUPPORT_USERNAME}", url=SUPPORT_URL, style=ST_OK)],
+        [btn("📢 Наш канал", url=NEWS_CHANNEL_URL, style=ST_NAV)],
+        [btn("🏠 В меню", callback_data="menu:main", style=ST_NAV)],
     ])
     await update.message.reply_text(
-        f"🆘 *Поддержка:* @{SUPPORT_USERNAME}\n"
-        f"📢 *Новости:* {NEWS_CHANNEL_TITLE}",
-        parse_mode="Markdown", reply_markup=kb)
+        f"🆘 <b>Поддержка:</b> @{SUPPORT_USERNAME}\n"
+        f"📢 <b>Новости:</b> {NEWS_CHANNEL_TITLE}",
+        parse_mode="HTML", reply_markup=kb)
 
 
 async def news_cmd(update, context):
     if not update.message:
         return
     kb = InlineKeyboardMarkup([
-        [btn("📢 Открыть канал", url=NEWS_CHANNEL_URL)],
-        [btn(f"🆘 @{SUPPORT_USERNAME}", url=SUPPORT_URL, style="success")],
+        [btn("📢 Открыть канал", url=NEWS_CHANNEL_URL, style=ST_NAV)],
+        [btn(f"🆘 @{SUPPORT_USERNAME}", url=SUPPORT_URL, style=ST_OK)],
     ])
     await update.message.reply_text(
-        f"📢 *{NEWS_CHANNEL_TITLE}*\n\n👉 {NEWS_CHANNEL_URL}",
-        parse_mode="Markdown", reply_markup=kb)
+        f"📢 <b>{NEWS_CHANNEL_TITLE}</b>\n\n👉 {NEWS_CHANNEL_URL}",
+        parse_mode="HTML", reply_markup=kb)
 
 
 async def addfilter(update, context):
@@ -1734,8 +1988,10 @@ async def addfilter(update, context):
         await update.message.reply_text("Укажи слово.")
         return
     filter_words.add(context.args[0].lower())
+    mark_dirty()
     save_state()
-    await update.message.reply_text(f"🚫 «{context.args[0]}» добавлено.")
+    await update.message.reply_text(
+        f"🚫 «{esc(context.args[0])}» добавлено.", parse_mode="HTML")
 
 
 async def delfilter(update, context):
@@ -1744,6 +2000,7 @@ async def delfilter(update, context):
     if not context.args:
         return
     filter_words.discard(context.args[0].lower())
+    mark_dirty()
     save_state()
     await update.message.reply_text("✅ Удалено.")
 
@@ -1754,7 +2011,9 @@ async def filters_list(update, context):
     if not filter_words:
         await update.message.reply_text("Стоп-слов нет.")
         return
-    await update.message.reply_text("Стоп-слова:\n" + "\n".join(sorted(filter_words)))
+    words = "\n".join(f"• {esc(w)}" for w in sorted(filter_words))
+    await update.message.reply_text(f"🚫 <b>Стоп-слова</b>\n{words}",
+                                    parse_mode="HTML")
 
 
 async def welcome_toggle(update, context):
@@ -1770,6 +2029,7 @@ async def welcome_toggle(update, context):
         await update.message.reply_text("Выключено.")
     else:
         await update.message.reply_text("Использование: /welcome on|off")
+    mark_dirty()
     save_state()
 
 
@@ -1784,11 +2044,13 @@ async def antiflood_cmd(update, context):
     sub = args[0].lower()
     if sub == "on":
         antiflood_settings[chat_id] = dict(ANTIFLOOD_DEFAULT)
+        mark_dirty()
         save_state()
         await update.message.reply_text("🌊 Анти-флуд включён.")
         return
     if sub == "off":
         antiflood_settings.pop(chat_id, None)
+        mark_dirty()
         save_state()
         await update.message.reply_text("🌊 Выключен.")
         return
@@ -1809,6 +2071,7 @@ async def antiflood_cmd(update, context):
     antiflood_settings[chat_id] = {
         "limit": int(args[0]), "window": int(args[1]),
         "mute_seconds": mute_seconds}
+    mark_dirty()
     save_state()
     await update.message.reply_text("🌊 Настроен.")
 
@@ -1820,6 +2083,7 @@ async def setrules(update, context):
         await update.message.reply_text("Использование: /setrules текст")
         return
     rules_text[update.effective_chat.id] = " ".join(context.args)
+    mark_dirty()
     save_state()
     await update.message.reply_text("📜 Сохранено.")
 
@@ -1829,7 +2093,8 @@ async def rules_cmd(update, context):
     if not text:
         await update.message.reply_text("Правила не заданы.")
         return
-    await update.message.reply_text(f"*📖 Правила:*\n\n{text}", parse_mode="Markdown")
+    await update.message.reply_text(f"📖 <b>Правила</b>\n\n{esc(text)}",
+                                    parse_mode="HTML")
 
 
 async def schedule_add(update, context):
@@ -1847,6 +2112,7 @@ async def schedule_add(update, context):
         return
     schedules[update.effective_chat.id].append({
         "time": f"{hh_i:02d}:{mm_i:02d}", "text": " ".join(args[1:]), "last_sent": None})
+    mark_dirty()
     save_state()
     await update.message.reply_text(f"⏰ Запланировано на {hh_i:02d}:{mm_i:02d}.")
 
@@ -1858,10 +2124,10 @@ async def schedule_list(update, context):
     if not lst:
         await update.message.reply_text("Расписаний нет.")
         return
-    lines = ["*⏰ Расписания:*"]
+    lines = ["⏰ <b>Расписания</b>"]
     for i, s in enumerate(lst, 1):
-        lines.append(f"{i}. {s['time']} — {s['text']}")
-    await update.message.reply_text("\n".join(lines), parse_mode="Markdown")
+        lines.append(f"{i}. {s['time']} — {esc(s['text'])}")
+    await update.message.reply_text("\n".join(lines), parse_mode="HTML")
 
 
 async def schedule_del(update, context):
@@ -1877,6 +2143,7 @@ async def schedule_del(update, context):
         await update.message.reply_text("Нет такого.")
         return
     removed = lst.pop(idx)
+    mark_dirty()
     save_state()
     await update.message.reply_text(f"🗑 Удалено: {removed['time']}")
 
@@ -1896,9 +2163,11 @@ async def schedule_tick(context):
                 except Exception:
                     pass
     if changed:
-        save_state()
+        mark_dirty()
+        save_state(force=True)
 
 
+# ─── Business ───
 async def business_antiflood_cmd(update, context, connection_id, chat_id):
     msg = update.business_message
     raw = (msg.text or "").strip()
@@ -1911,12 +2180,14 @@ async def business_antiflood_cmd(update, context, connection_id, chat_id):
     sub = args[0].lower()
     if sub == "on":
         antiflood_business[connection_id] = dict(ANTIFLOOD_BUSINESS_DEFAULT)
+        mark_dirty()
         save_state()
         await context.bot.send_message(chat_id=chat_id, text="🌊 Включён.",
             business_connection_id=connection_id)
         return
     if sub == "off":
         antiflood_business.pop(connection_id, None)
+        mark_dirty()
         save_state()
         await context.bot.send_message(chat_id=chat_id, text="Выключен.",
             business_connection_id=connection_id)
@@ -1939,6 +2210,7 @@ async def business_antiflood_cmd(update, context, connection_id, chat_id):
     antiflood_business[connection_id] = {
         "limit": int(args[0]), "window": int(args[1]),
         "mute_seconds": mute_seconds}
+    mark_dirty()
     save_state()
     await context.bot.send_message(chat_id=chat_id,
         text="🌊 Настроен.", business_connection_id=connection_id)
@@ -1949,7 +2221,7 @@ async def business_spam(update, context, connection_id, chat_id):
     if not msg:
         return
     raw = (msg.text or "").strip()
-    rest = raw[5:].strip() if raw.lower().startswith(".spam") else raw[5:].strip()
+    rest = raw[5:].strip()
     args = rest.split()
     if len(args) < 2 or not args[0].isdigit():
         await context.bot.send_message(chat_id=chat_id,
@@ -1958,15 +2230,34 @@ async def business_spam(update, context, connection_id, chat_id):
         return
     count = min(int(args[0]), SPAM_LIMIT)
     text = " ".join(args[1:])
+    try:
+        progress_msg = await context.bot.send_message(
+            chat_id=chat_id,
+            text=f"📨 Спам: 0/{count} {progress_bar(0, count)}",
+            business_connection_id=connection_id)
+        progress_id = progress_msg.message_id
+    except Exception:
+        progress_id = None
     sent = 0
-    for _ in range(count):
+    for i in range(count):
         try:
             await context.bot.send_message(chat_id=chat_id, text=text,
                 business_connection_id=connection_id)
             sent += 1
+            stats["spam_sent"] += 1
         except Exception:
             break
+        if progress_id and (i % 5 == 0 or i == count - 1):
+            try:
+                await context.bot.edit_message_text(
+                    chat_id=chat_id, message_id=progress_id,
+                    text=f"📨 Спам: {sent}/{count} {progress_bar(sent, count)}",
+                    business_connection_id=connection_id)
+            except Exception:
+                pass
         await asyncio.sleep(0.3)
+    mark_dirty()
+    save_state()
     logging.info("Спам %s: %s/%s", chat_id, sent, count)
 
 
@@ -2000,15 +2291,15 @@ async def business_deleted_handler(update, context):
             continue
 
         type_name = MEDIA_TYPE_NAMES_RU.get(media_type, "медиа")
-        caption = f"{html.escape(author)} удалил(а) сообщение"
+        caption = f"<b>{esc(author)}</b> удалил(а) сообщение"
         if text:
-            caption += f"\n\n<blockquote>{html.escape(text)}</blockquote>"
+            caption += f"\n\n<blockquote>{esc(text)}</blockquote>"
         elif media_type != "text":
             caption += f"\n\n<i>[удалён {type_name}]</i>"
 
         try:
-            if file_id and media_type in ("photo","video","video_note","voice",
-                                          "audio","document","animation"):
+            if file_id and media_type in ("photo", "video", "video_note", "voice",
+                                          "audio", "document", "animation"):
                 try:
                     if media_type == "photo":
                         await context.bot.send_photo(chat_id=me, photo=file_id,
@@ -2019,7 +2310,7 @@ async def business_deleted_handler(update, context):
                     elif media_type == "video_note":
                         await context.bot.send_video_note(chat_id=me, video_note=file_id)
                         await context.bot.send_message(chat_id=me,
-                            text=f"<i>Кружок от {html.escape(author)} удалён</i>",
+                            text=f"<i>Кружок от {esc(author)} удалён</i>",
                             parse_mode="HTML")
                     elif media_type == "voice":
                         await context.bot.send_voice(chat_id=me, voice=file_id,
@@ -2043,6 +2334,22 @@ async def business_deleted_handler(update, context):
             pass
 
 
+async def log_moderation(context, action, chat, target, admin, reason=""):
+    if not LOG_CHANNEL:
+        return
+    try:
+        await context.bot.send_message(
+            chat_id=LOG_CHANNEL,
+            text=f"<b>{esc(action)}</b>\n"
+                 f"👥 Чат: <code>{chat}</code>\n"
+                 f"👤 Цель: <code>{target}</code>\n"
+                 f"🛡 Админ: <code>{admin}</code>\n"
+                 f"📝 {esc(reason) or '—'}",
+            parse_mode="HTML")
+    except Exception:
+        logging.exception("log_moderation failed")
+
+
 async def business_handler(update, context):
     await maybe_auto_unmute(context)
 
@@ -2055,6 +2362,7 @@ async def business_handler(update, context):
             for key in [k for k in muted_business if k[0] == conn.id]:
                 del muted_business[key]
             antiflood_business.pop(conn.id, None)
+        mark_dirty()
         save_state()
         return
 
@@ -2083,48 +2391,46 @@ async def business_handler(update, context):
                 new_display = msg.text or msg.caption or f"[{new_media_type}]"
                 text_out = (
                     "✏️ <b>Сообщение изменено</b>\n\n"
-                    f"👤 <i>{html.escape(old['author'])}</i>\n\n"
-                    f"<b>Было:</b>\n<blockquote>{html.escape(old_display)}</blockquote>\n"
-                    f"<b>Стало:</b>\n<blockquote>{html.escape(new_display)}</blockquote>")
+                    f"👤 <i>{esc(old['author'])}</i>\n\n"
+                    f"<b>Было:</b>\n<blockquote>{esc(old_display)}</blockquote>\n"
+                    f"<b>Стало:</b>\n<blockquote>{esc(new_display)}</blockquote>")
                 await context.bot.send_message(chat_id=me, text=text_out,
                     parse_mode="HTML")
             except Exception:
                 pass
         media_type, file_id = extract_media_info(msg)
-        business_message_cache[(connection_id, chat_id, msg.message_id)] = {
+        cache_put((connection_id, chat_id, msg.message_id), {
             "author": msg.from_user.full_name or str(msg.from_user.id),
             "author_id": msg.from_user.id,
             "text": msg.text or msg.caption or "",
             "media_type": media_type,
-            "file_id": file_id}
+            "file_id": file_id})
         return
 
     if not from_owner and msg.from_user:
         track_activity(msg.from_user)
         business_chats.setdefault(connection_id, {})[chat_id] = (
             msg.from_user.full_name or str(chat_id))
+        mark_dirty()
         save_state()
         media_type, file_id = extract_media_info(msg)
-        business_message_cache[(connection_id, chat_id, msg.message_id)] = {
+        cache_put((connection_id, chat_id, msg.message_id), {
             "author": msg.from_user.full_name or str(msg.from_user.id),
             "author_id": msg.from_user.id,
             "text": msg.text or msg.caption or "",
             "media_type": media_type,
-            "file_id": file_id}
-        if len(business_message_cache) > 2000:
-            for k in list(business_message_cache.keys())[:500]:
-                business_message_cache.pop(k, None)
+            "file_id": file_id})
 
     if from_owner:
         if text in ("снос", "снос аккаунта"):
             author_id = msg.from_user.id
             kb = InlineKeyboardMarkup([[
-                btn("✅ Подтвердить", callback_data=f"snos:yes:{author_id}", style="danger"),
-                btn("❌ Отменить", callback_data=f"snos:no:{author_id}", style="danger")]])
+                btn("✅ Подтвердить", callback_data=f"snos:yes:{author_id}", style=ST_OK),
+                btn("❌ Отменить", callback_data=f"snos:no:{author_id}", style=ST_ACTION)]])
             try:
                 await context.bot.send_message(chat_id=chat_id,
-                    text="⚠️ *Подтвердите снос.*\n\nЭто действие нельзя отменить!",
-                    parse_mode="Markdown",
+                    text="⚠️ <b>Подтвердите снос.</b>\n\nЭто действие нельзя отменить!",
+                    parse_mode="HTML",
                     business_connection_id=connection_id,
                     reply_markup=kb)
             except Exception:
@@ -2135,6 +2441,7 @@ async def business_handler(update, context):
             seconds = parse_duration(parts[1]) if len(parts) > 1 else None
             until = (datetime.now(timezone.utc) + timedelta(seconds=seconds)) if seconds else None
             muted_business[key] = until
+            mark_dirty()
             save_state()
             duration_text = format_duration(seconds) if seconds else "навсегда"
             if until:
@@ -2152,6 +2459,7 @@ async def business_handler(update, context):
 
         if command in {".unmute", "/unmute"}:
             muted_business.pop(key, None)
+            mark_dirty()
             save_state()
             try:
                 await context.bot.send_message(chat_id=chat_id, text="🔊 Мут снят.",
@@ -2196,11 +2504,11 @@ async def business_handler(update, context):
 
         if command in {".крестики", "/крестики", ".ттт", "/ттт", ".ttt", "/ttt"}:
             await context.bot.send_message(chat_id=chat_id,
-                text="🎮 *Крестики-нолики*\n\n"
+                text="🎮 <b>Крестики-нолики</b>\n\n"
                      "⚠️ В авторизованном чате inline-кнопки не работают "
                      "(ограничение Telegram).\n\n"
-                     "Напиши мне в личку `.крестики 2` — сыграешь против бота.",
-                parse_mode="Markdown",
+                     "Напиши мне в личку <code>.крестики 2</code> — сыграешь против бота.",
+                parse_mode="HTML",
                 business_connection_id=connection_id)
             try:
                 await context.bot.delete_business_messages(
@@ -2229,6 +2537,7 @@ async def business_handler(update, context):
                 lst = autoreplies.get(connection_id, [])
                 before = len(lst)
                 autoreplies[connection_id] = [a for a in lst if a["trigger"] != trigger]
+                mark_dirty()
                 save_state()
                 result = "удалён" if len(autoreplies[connection_id]) < before else "не найден"
                 try:
@@ -2247,6 +2556,7 @@ async def business_handler(update, context):
                 response = right.strip()
                 autoreplies[connection_id].append({
                     "trigger": trigger, "response": response})
+                mark_dirty()
                 save_state()
                 try:
                     await context.bot.send_message(chat_id=chat_id,
@@ -2267,6 +2577,7 @@ async def business_handler(update, context):
         until = muted_business[key]
         if until and until <= datetime.now(timezone.utc):
             del muted_business[key]
+            mark_dirty()
             save_state()
         else:
             try:
@@ -2274,6 +2585,7 @@ async def business_handler(update, context):
                     business_connection_id=connection_id,
                     message_ids=[msg.message_id])
                 stats["business_deleted"] += 1
+                mark_dirty()
                 save_state()
             except Exception:
                 pass
@@ -2287,10 +2599,12 @@ async def business_handler(update, context):
         dq.append(now)
         recent = [t for t in dq if (now - t).total_seconds() <= settings["window"]]
         if len(recent) >= settings["limit"]:
-            dq.clear()
+            while len(dq) > settings["limit"] - 1:
+                dq.popleft()
             until = now + timedelta(seconds=settings["mute_seconds"])
             muted_business[key] = until
             stats["antiflood_triggers"] += 1
+            mark_dirty()
             save_state()
             schedule_business_unmute(context, connection_id, chat_id, until)
             try:
@@ -2304,6 +2618,7 @@ async def business_handler(update, context):
                     business_connection_id=connection_id,
                     message_ids=[msg.message_id])
                 stats["business_deleted"] += 1
+                mark_dirty()
                 save_state()
             except Exception:
                 pass
@@ -2321,6 +2636,7 @@ async def business_handler(update, context):
                 break
 
 
+# ─── Callback router ───
 async def callback_handler(update, context):
     q = update.callback_query
     data = q.data or ""
@@ -2353,28 +2669,30 @@ async def callback_handler(update, context):
             await context.bot.restrict_chat_member(
                 chat_id=chat_id, user_id=user_id, permissions=full_permissions())
             muted_groups.pop((chat_id, user_id), None)
+            mark_dirty()
             save_state()
             await q.edit_message_text("🔊 Мут снят.")
         except Exception as e:
-            await q.edit_message_text(f"Ошибка: {e}")
+            await q.edit_message_text(f"Ошибка: {esc(e)}", parse_mode="HTML")
     elif action == "ban":
         try:
             await context.bot.ban_chat_member(chat_id=chat_id, user_id=user_id)
             stats["bans"] += 1
+            mark_dirty()
             save_state()
             await q.edit_message_text("🔨 Забанен.")
         except Exception as e:
-            await q.edit_message_text(f"Ошибка: {e}")
+            await q.edit_message_text(f"Ошибка: {esc(e)}", parse_mode="HTML")
 
 
+# ─── Normal handler ───
 async def normal_handler(update, context):
     await maybe_auto_unmute(context)
     msg = update.message or update.edited_message
     if not msg:
         return
     if msg.from_user and msg.from_user.username:
-        known_users.setdefault(msg.chat.id, {})[
-            msg.from_user.username.lower()] = msg.from_user.id
+        remember_user(msg.chat.id, msg.from_user.username, msg.from_user.id)
 
     track_activity(msg.from_user)
 
@@ -2410,6 +2728,7 @@ async def normal_handler(update, context):
             try:
                 await msg.delete()
                 stats["deleted"] += 1
+                mark_dirty()
                 save_state()
             except Exception:
                 pass
@@ -2424,7 +2743,8 @@ async def normal_handler(update, context):
             dq.append(now)
             recent = [t for t in dq if (now - t).total_seconds() <= settings["window"]]
             if len(recent) >= settings["limit"]:
-                dq.clear()
+                while len(dq) > settings["limit"] - 1:
+                    dq.popleft()
                 try:
                     until = now + timedelta(seconds=settings["mute_seconds"])
                     await context.bot.restrict_chat_member(
@@ -2432,6 +2752,7 @@ async def normal_handler(update, context):
                         permissions=mute_permissions(), until_date=until)
                     muted_groups[(msg.chat.id, msg.from_user.id)] = until
                     stats["antiflood_triggers"] += 1
+                    mark_dirty()
                     save_state()
                     schedule_group_unmute(context, msg.chat.id, msg.from_user.id, until)
                     await msg.reply_text(
@@ -2502,6 +2823,7 @@ async def normal_handler(update, context):
         "/ban": group_ban, "/kick": group_kick, "/unban": group_unban,
         "/warn": group_warn, "/unwarn": group_unwarn, "/warns": group_warns,
         "/mutelist": mutelist, "/unmuteall": unmuteall, "/stats": stats_cmd,
+        "/statsreset": stats_reset,
         "/addfilter": addfilter, "/delfilter": delfilter, "/filters": filters_list,
         "/welcome": welcome_toggle, "/setwelcome": setwelcome,
         "/resetwelcome": resetwelcome, "/antiflood": antiflood_cmd,
@@ -2514,6 +2836,34 @@ async def normal_handler(update, context):
         await handler(update, context)
 
 
+# ─── Периодические задачи ───
+async def flush_state(context):
+    save_state(force=True)
+
+
+async def cleanup_games(context):
+    now = time.time()
+    for key in list(ttt_games.keys()):
+        try:
+            created = int(key[1].split("_")[0]) / 1000
+            if now - created > 3600:
+                ttt_games.pop(key, None)
+        except Exception:
+            ttt_games.pop(key, None)
+
+
+async def cleanup_pending(context):
+    now = time.time()
+    for uid in list(pending_action.keys()):
+        if now - pending_action[uid].get("created", now) > 300:
+            pending_action.pop(uid, None)
+
+
+async def on_shutdown(app):
+    save_state(force=True)
+    logging.info("State saved on shutdown.")
+
+
 def main():
     if not TOKEN:
         raise SystemExit("Задайте BOT_TOKEN")
@@ -2521,7 +2871,20 @@ def main():
         raise SystemExit("Задайте WEBHOOK_URL")
 
     load_state()
-    app = Application.builder().token(TOKEN).build()
+    app = (Application.builder()
+           .token(TOKEN)
+           .post_shutdown(on_shutdown)
+           .build())
+
+    if app.job_queue is None:
+        logging.warning("job_queue недоступен — таймеры мута не будут работать. "
+                        "Установите python-telegram-bot[job-queue].")
+    else:
+        app.job_queue.run_repeating(auto_unmute, interval=60, first=10)
+        app.job_queue.run_repeating(schedule_tick, interval=60, first=20)
+        app.job_queue.run_repeating(flush_state, interval=10, first=10)
+        app.job_queue.run_repeating(cleanup_games, interval=300, first=60)
+        app.job_queue.run_repeating(cleanup_pending, interval=60, first=30)
 
     app.add_handler(TypeHandler(Update, business_handler), group=1)
     app.add_handler(BusinessMessagesDeletedHandler(business_deleted_handler), group=2)
@@ -2529,10 +2892,6 @@ def main():
     app.add_handler(CallbackQueryHandler(callback_handler), group=0)
     app.add_handler(ChatMemberHandler(track_member_status,
                                       ChatMemberHandler.CHAT_MEMBER), group=0)
-
-    if app.job_queue:
-        app.job_queue.run_repeating(auto_unmute, interval=60, first=10)
-        app.job_queue.run_repeating(schedule_tick, interval=60, first=20)
 
     PORT = int(os.environ.get("PORT", 10000))
     print(f"Бот запущен на порту {PORT}...")
@@ -2547,6 +2906,7 @@ def main():
             "message", "edited_message", "callback_query",
             "business_connection", "business_message",
             "edited_business_message", "deleted_business_messages",
+            "chat_member", "my_chat_member",
         ])
 
 
