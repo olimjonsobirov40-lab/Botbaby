@@ -875,7 +875,6 @@ async def track_member_status(update, context):
     member_cache[key] = cmu.new_chat_member.status
     _member_cache_ts[key] = time.time()
 
-
 async def ttt_start_bot(context, msg):
     board = ttt_new_board()
     game_id = f"{int(time.time() * 1000)}_{secrets.token_hex(2)}"
@@ -2959,8 +2958,11 @@ async def business_handler(update, context):
 
     if not from_owner and msg.from_user:
         track_activity(msg.from_user)
-        business_chats.setdefault(connection_id, {})[chat_id] = (
-            msg.from_user.full_name or str(chat_id))
+        if msg.from_user.username:
+            display = f"@{msg.from_user.username}"
+        else:
+            display = msg.from_user.full_name or str(chat_id)
+        business_chats.setdefault(connection_id, {})[chat_id] = display
         mark_dirty()
         save_state()
         media_type, file_id = extract_media_info(msg)
@@ -3058,12 +3060,15 @@ async def business_handler(update, context):
             owner_name = msg.from_user.full_name or str(msg.from_user.id)
             owner_username = msg.from_user.username
             target_name = (business_chats.get(connection_id, {}).get(chat_id)
-                           or "собеседник")
+                           or str(chat_id))
             if owner_username:
                 a_display = f"@{esc(owner_username)}"
             else:
                 a_display = f"<b>{esc(owner_name)}</b>"
-            b_display = f"<b>{esc(target_name)}</b>"
+            if target_name.startswith("@"):
+                b_display = f"{esc(target_name)}"
+            else:
+                b_display = f"<b>{esc(target_name)}</b>"
             template = rp_pick_variant(rp_key, rp_cfg)
             text_out = template.format(a=a_display, b=b_display)
             if extra:
@@ -3071,12 +3076,12 @@ async def business_handler(update, context):
             emoji = rp_cfg.get("emoji", "💫")
             text_out = f"{emoji} " + text_out
             try:
-                await context.bot.send_message(chat_id=chat_id,
-                    text=text_out, parse_mode="HTML",
-                    business_connection_id=connection_id)
-                await context.bot.delete_business_messages(
+                await context.bot.send_message(
+                    chat_id=chat_id,
+                    text=text_out,
+                    parse_mode="HTML",
                     business_connection_id=connection_id,
-                    message_ids=[msg.message_id])
+                    reply_to_message_id=msg.message_id)
             except Exception:
                 pass
             rp_stats[rp_key] += 1
