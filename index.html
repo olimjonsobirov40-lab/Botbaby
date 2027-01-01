@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Mini App</title>
+    <script src="https://telegram.org/js/telegram-web-app.js"></script>
+    <style>
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+            background: #ffffff;
+            color: #000000;
+            text-align: center;
+            padding: 40px 20px;
+            margin: 0;
+        }
+        h1 { font-size: 24px; margin-bottom: 10px; }
+        p { font-size: 16px; color: #555; }
+        button {
+            background: #2481cc;
+            color: #ffffff;
+            border: none;
+            padding: 12px 24px;
+            border-radius: 10px;
+            font-size: 16px;
+            margin-top: 20px;
+        }
+    </style>
+</head>
+<body>
+    <h1>Привет, <span id="name">гость</span>! 👋</h1>
+    <p>Это твой Mini App в Telegram.</p>
+    <button onclick="window.Telegram.WebApp.close()">Закрыть</button>
+    <script>
+        const tg = window.Telegram.WebApp;
+        tg.ready();
+        tg.expand();
+        const user = tg.initDataUnsafe && tg.initDataUnsafe.user;
+        if (user) {
+            document.getElementById("name").textContent = user.first_name || "друг";
+        }
+    </script>
+</body>
+</html>
