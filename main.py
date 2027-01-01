@@ -774,7 +774,9 @@ def find_connection_by_short(user_id, short):
         if oid == user_id and cid.startswith(short):
             return cid
     return None
-    def schedule_group_unmute(context, chat_id, user_id, when):
+
+
+def schedule_group_unmute(context, chat_id, user_id, when):
     if not context.job_queue:
         return
     name = f"unmute_g_{chat_id}_{user_id}"
@@ -1531,6 +1533,8 @@ HOWTO_BUSINESS = (
     "Настройки → Telegram Business → Чат-боты.\n"
     "Добавь бота и дай права."
 )
+
+
 async def safe_edit(q, text, **kwargs):
     try:
         await q.edit_message_text(text, **kwargs)
