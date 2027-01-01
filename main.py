@@ -85,7 +85,6 @@ def moderation_card(action_emoji, action_text, target_name,
     return "\n".join(lines)
 
 
-# ─── Глобальные состояния ───
 owners = {}
 muted_business = {}
 muted_groups = {}
@@ -138,7 +137,6 @@ def mark_dirty():
     _state_dirty = True
 
 
-# ─── РП-команды ───
 RP_ACTIONS = {
     "поцеловать": {
         "aliases": (".поцеловать", "/поцеловать", ".поцелуй", "/поцелуй"),
@@ -400,7 +398,6 @@ async def rp_list_cmd(update, context):
     await update.message.reply_text("\n".join(lines), parse_mode="HTML")
 
 
-# ─── Media ───
 def extract_media_info(msg):
     if msg.text:
         return ("text", None)
@@ -430,7 +427,6 @@ MEDIA_TYPE_NAMES_RU = {
 }
 
 
-# ─── Крестики-нолики ───
 def ttt_new_board():
     return [TTT_EMPTY] * 9
 
@@ -500,7 +496,6 @@ def ttt_best_move(board, bot_mark):
     return best_i
 
 
-# ─── State ───
 def load_state():
     if not STATE_FILE.is_file():
         return
@@ -619,7 +614,6 @@ def save_state(force=False):
     _last_save_ts = now
 
 
-# ─── Утилиты ───
 def parse_duration(s):
     s = (s or "").lower().strip()
     if not s:
@@ -691,7 +685,6 @@ def prune_warns():
             warns.pop(k, None)
 
 
-# ─── Права ───
 def full_permissions():
     return ChatPermissions(
         can_send_messages=True, can_send_audios=True, can_send_documents=True,
@@ -781,10 +774,7 @@ def find_connection_by_short(user_id, short):
         if oid == user_id and cid.startswith(short):
             return cid
     return None
-
-
-# ─── Таймеры мута ───
-def schedule_group_unmute(context, chat_id, user_id, when):
+    def schedule_group_unmute(context, chat_id, user_id, when):
     if not context.job_queue:
         return
     name = f"unmute_g_{chat_id}_{user_id}"
@@ -884,7 +874,6 @@ async def track_member_status(update, context):
     _member_cache_ts[key] = time.time()
 
 
-# ─── Крестики-нолики ───
 async def ttt_start_bot(context, msg):
     board = ttt_new_board()
     game_id = f"{int(time.time() * 1000)}_{secrets.token_hex(2)}"
@@ -932,6 +921,175 @@ async def ttt_start_duo(context, msg, p1_id, p1_name, p2_id, p2_name):
     )
 
 
+async def ttt_start_private_duo(context, msg, p1_user, p2_user):
+    board = ttt_new_board()
+    game_id = f"{int(time.time() * 1000)}_{secrets.token_hex(2)}"
+    game = {
+        "board": board, "turn": "X", "mode": "private_duo",
+        "p1": p1_user.id, "p2": p2_user.id,
+        "p1_name": p1_user.full_name or str(p1_user.id),
+        "p2_name": p2_user.full_name or str(p2_user.id),
+        "p1_chat_id": p1_user.id,
+        "p2_chat_id": p2_user.id,
+        "finished": False,
+        "chat_id": msg.chat.id,
+        "accepted": False,
+        "p1_msg_id": None,
+        "p2_msg_id": None,
+    }
+    ttt_games[(msg.chat.id, game_id)] = game
+    stats["ttt_games"] += 1
+    mark_dirty()
+
+    kb = InlineKeyboardMarkup([[
+        btn("✅ Принять игру", callback_data=f"ttt:accept:{game_id}", style=ST_OK),
+        btn("❌ Отклонить", callback_data=f"ttt:decline:{game_id}", style=ST_ACTION),
+    ]])
+    try:
+        await context.bot.send_message(
+            chat_id=p2_user.id,
+            text=(f"🎮 <b>Вас приглашают в крестики-нолики!</b>\n\n"
+                  f"❌ <b>{esc(game['p1_name'])}</b> хочет сыграть с вами.\n\n"
+                  f"Нажмите кнопку, чтобы принять."),
+            parse_mode="HTML",
+            reply_markup=kb)
+    except Exception as e:
+        await msg.reply_text(
+            f"❌ Не удалось отправить приглашение: {esc(e)}\n\n"
+            f"Возможно, пользователь не начинал диалог с ботом.",
+            parse_mode="HTML")
+        ttt_games.pop((msg.chat.id, game_id), None)
+        return
+
+    await msg.reply_text(
+        f"🎮 <b>Приглашение отправлено</b>\n\n"
+        f"👤 <b>{esc(game['p2_name'])}</b> получил приглашение.\n"
+        f"Игра начнётся, когда он(а) примет.",
+        parse_mode="HTML")
+
+
+async def ttt_accept_callback(update, context):
+    q = update.callback_query
+    data = q.data or ""
+    parts = data.split(":")
+    if len(parts) != 3:
+        await q.answer()
+        return
+    action = parts[1]
+    game_id = parts[2]
+
+    found_key = None
+    game = None
+    for key, g in ttt_games.items():
+        if key[1] == game_id:
+            found_key = key
+            game = g
+            break
+
+    if not game:
+        await q.answer("Игра не найдена или устарела.", show_alert=True)
+        return
+
+    user_id = q.from_user.id
+
+    if action == "decline":
+        if user_id != game["p2"]:
+            await q.answer("Это не ваше приглашение.", show_alert=True)
+            return
+        ttt_games.pop(found_key, None)
+        await q.answer("Игра отклонена.")
+        try:
+            await q.edit_message_text("❌ Вы отклонили приглашение.")
+        except Exception:
+            pass
+        try:
+            await context.bot.send_message(
+                chat_id=game["p1_chat_id"],
+                text=f"❌ <b>{esc(game['p2_name'])}</b> отклонил(а) приглашение.",
+                parse_mode="HTML")
+        except Exception:
+            pass
+        return
+
+    if action == "accept":
+        if user_id != game["p2"]:
+            await q.answer("Это не ваше приглашение.", show_alert=True)
+            return
+        if game.get("accepted"):
+            await q.answer("Игра уже принята.", show_alert=True)
+            return
+        game["accepted"] = True
+        await q.answer("Игра началась!")
+
+        text = (f"🎮 <b>Крестики-нолики</b>\n\n"
+                f"❌ {esc(game['p1_name'])}\n"
+                f"⭕ {esc(game['p2_name'])}\n\n"
+                f"▸ Ход: <b>❌</b> {esc(game['p1_name'])}")
+        kb = ttt_board_keyboard(game_id, game["board"])
+
+        try:
+            await q.edit_message_text(text, parse_mode="HTML", reply_markup=kb)
+            game["p2_msg_id"] = q.message.message_id
+        except Exception:
+            pass
+
+        try:
+            m = await context.bot.send_message(
+                chat_id=game["p1_chat_id"],
+                text=text,
+                parse_mode="HTML",
+                reply_markup=kb)
+            game["p1_msg_id"] = m.message_id
+        except Exception:
+            pass
+        return
+
+    await q.answer()
+
+
+async def ttt_start_private_duo_cmd(update, context):
+    msg = update.message
+    if not msg or not msg.from_user:
+        return
+
+    args = context.args or []
+    if not args:
+        await msg.reply_text(
+            "🎮 <b>Крестики-нолики в личке</b>\n\n"
+            "• <code>.крестики</code> — против бота\n"
+            "• <code>.крестики @username</code> — пригласить друга\n\n"
+            "Друг должен был хотя бы раз написать боту.",
+            parse_mode="HTML")
+        return
+
+    target_arg = args[0]
+    if not target_arg.startswith("@"):
+        await msg.reply_text(
+            "❌ Укажи <code>@username</code> друга.",
+            parse_mode="HTML")
+        return
+
+    target_id = await resolve_target_async(context, msg.chat.id, target_arg)
+    if not target_id:
+        await msg.reply_text(
+            f"❌ Пользователь {esc(target_arg)} не найден.\n\n"
+            f"Он должен был хотя бы раз написать боту или быть в известных пользователях.",
+            parse_mode="HTML")
+        return
+
+    if target_id == msg.from_user.id:
+        await msg.reply_text("❌ Нельзя играть с самим собой.")
+        return
+
+    try:
+        target_user = await context.bot.get_chat(target_id)
+    except Exception:
+        await msg.reply_text("❌ Не удалось получить данные пользователя.")
+        return
+
+    await ttt_start_private_duo(context, msg, msg.from_user, target_user)
+
+
 async def ttt_callback(update, context):
     q = update.callback_query
     data = q.data or ""
@@ -941,6 +1099,9 @@ async def ttt_callback(update, context):
         return
     if parts[1] == "noop":
         await q.answer("Занято или игра окончена.", show_alert=False)
+        return
+    if parts[1] in ("accept", "decline"):
+        await ttt_accept_callback(update, context)
         return
     if len(parts) != 3:
         await q.answer()
@@ -956,6 +1117,13 @@ async def ttt_callback(update, context):
     chat_id = q.message.chat.id
     key = (chat_id, game_id)
     game = ttt_games.get(key)
+
+    if not game and game_id:
+        for k, g in ttt_games.items():
+            if k[1] == game_id:
+                game = g
+                key = k
+                break
 
     if not game:
         await q.answer("Игра не найдена или устарела.", show_alert=True)
@@ -985,25 +1153,47 @@ async def ttt_callback(update, context):
 
     board[idx] = TTT_X if mark_now == "X" else TTT_O
 
+    async def broadcast(text, kb):
+        try:
+            await q.edit_message_text(text, parse_mode="HTML", reply_markup=kb)
+        except Exception:
+            pass
+        if game.get("mode") == "private_duo":
+            if game.get("p1_msg_id") and game["p1"] != user_id:
+                try:
+                    await context.bot.edit_message_text(
+                        chat_id=game["p1_chat_id"],
+                        message_id=game["p1_msg_id"],
+                        text=text, parse_mode="HTML", reply_markup=kb)
+                except Exception:
+                    pass
+            if game.get("p2_msg_id") and game["p2"] != user_id:
+                try:
+                    await context.bot.edit_message_text(
+                        chat_id=game["p2_chat_id"],
+                        message_id=game["p2_msg_id"],
+                        text=text, parse_mode="HTML", reply_markup=kb)
+                except Exception:
+                    pass
+
     winner = ttt_winner(board)
     if winner:
         game["finished"] = True
         name = game['p1_name'] if winner == TTT_X else game['p2_name']
         await q.answer()
-        await q.edit_message_text(
-            f"🎮 <b>Крестики-нолики</b>\n\n🏆 Победили {winner}! <i>({esc(name)})</i>",
-            parse_mode="HTML",
-            reply_markup=ttt_board_keyboard(game_id, board, disabled=True))
+        text = (f"🎮 <b>Крестики-нолики</b>\n\n"
+                f"🏆 Победили {winner}! <i>({esc(name)})</i>")
+        kb = ttt_board_keyboard(game_id, board, disabled=True)
+        await broadcast(text, kb)
         ttt_games.pop(key, None)
         return
 
     if ttt_full(board):
         game["finished"] = True
         await q.answer()
-        await q.edit_message_text(
-            "🎮 <b>Крестики-нолики</b>\n\n🤝 Ничья!",
-            parse_mode="HTML",
-            reply_markup=ttt_board_keyboard(game_id, board, disabled=True))
+        text = "🎮 <b>Крестики-нолики</b>\n\n🤝 Ничья!"
+        kb = ttt_board_keyboard(game_id, board, disabled=True)
+        await broadcast(text, kb)
         ttt_games.pop(key, None)
         return
 
@@ -1028,13 +1218,12 @@ async def ttt_callback(update, context):
     next_name = game["p2_name"] if game["turn"] == "O" else game["p1_name"]
     next_mark = "⭕" if game["turn"] == "O" else "❌"
     await q.answer()
-    await q.edit_message_text(
-        f"🎮 <b>Крестики-нолики</b>\n\n"
-        f"❌ {esc(game['p1_name'])}\n"
-        f"⭕ {esc(game['p2_name'])}\n\n"
-        f"▸ Ход: <b>{next_mark}</b> {esc(next_name)}",
-        parse_mode="HTML",
-        reply_markup=ttt_board_keyboard(game_id, board))
+    text = (f"🎮 <b>Крестики-нолики</b>\n\n"
+            f"❌ {esc(game['p1_name'])}\n"
+            f"⭕ {esc(game['p2_name'])}\n\n"
+            f"▸ Ход: <b>{next_mark}</b> {esc(next_name)}")
+    kb = ttt_board_keyboard(game_id, board)
+    await broadcast(text, kb)
 
 
 async def _ttt_bot_move(context):
@@ -1101,6 +1290,10 @@ async def ttt_start_cmd(update, context):
         return
 
     if msg.chat.type == "private":
+        args = context.args or []
+        if args and args[0].startswith("@"):
+            await ttt_start_private_duo_cmd(update, context)
+            return
         await ttt_start_bot(context, msg)
         return
 
@@ -1126,7 +1319,6 @@ async def ttt_start_cmd(update, context):
         p2.id, p2.full_name or str(p2.id))
 
 
-# ─── Меню ───
 def main_menu_keyboard():
     return InlineKeyboardMarkup([
         [btn("🔌 Как подключить", callback_data="howto:start", style=ST_NAV)],
@@ -1248,7 +1440,8 @@ MENU_HELP = (
     "2. Отключи Privacy Mode в @BotFather.\n"
     "3. Для управления личкой — подключи через <b>Авторизацию чата</b>.\n\n"
     "<b>Игра:</b>\n"
-    "• В личке с ботом: <code>.крестики 2</code> — против бота\n"
+    "• В личке с ботом: <code>.крестики</code> — против бота\n"
+    "• В личке с другом: <code>.крестики @username</code> — пригласить\n"
     "• В группе: реплай на друга + <code>.крестики 2</code>\n\n"
     "<b>РП:</b>\n"
     "• В группе: реплай на друга + <code>.обнять</code>\n"
@@ -1302,9 +1495,11 @@ COMMAND_DETAILS = {
     "spam": f"📨 <b>.spam</b>\n\n<code>.spam &lt;кол-во&gt; &lt;текст&gt;</code>\nМаксимум: {SPAM_LIMIT}",
     "ttt": (
         "🎮 <b>Крестики-нолики</b>\n\n"
-        "<b>В личке с ботом:</b> <code>.крестики 2</code> — против бота\n\n"
-        "<b>В группе:</b> ответь (реплаем) на друга и напиши "
-        "<code>.крестики 2</code> — играете вдвоём.\n\n"
+        "<b>В личке с ботом:</b>\n"
+        "• <code>.крестики</code> — против бота\n"
+        "• <code>.крестики @username</code> — пригласить друга\n\n"
+        "<b>В группе:</b>\n"
+        "• Реплай на друга + <code>.крестики 2</code>\n\n"
         "Первый — ❌, второй — ⭕."
     ),
     "rp": (
@@ -1336,8 +1531,6 @@ HOWTO_BUSINESS = (
     "Настройки → Telegram Business → Чат-боты.\n"
     "Добавь бота и дай права."
 )
-
-
 async def safe_edit(q, text, **kwargs):
     try:
         await q.edit_message_text(text, **kwargs)
@@ -1346,7 +1539,6 @@ async def safe_edit(q, text, **kwargs):
             raise
 
 
-# ─── Howto ───
 async def howto_callback(update, context):
     q = update.callback_query
     await q.answer()
@@ -1392,7 +1584,6 @@ async def howto_callback(update, context):
     await safe_edit(q, HOWTO_START, parse_mode="HTML", reply_markup=back_kb)
 
 
-# ─── Меню ───
 async def start(update, context):
     if not update.message:
         return
@@ -1549,7 +1740,6 @@ async def menu_callback(update, context):
         return
 
 
-# ─── Снос ───
 async def do_snos(update, context):
     msg = update.message
     if not msg or not msg.from_user:
@@ -1631,7 +1821,6 @@ async def snos_callback(update, context):
         return
 
 
-# ─── Business UI ───
 def business_menu_keyboard():
     return InlineKeyboardMarkup([
         [btn("💬 Мои авторизованные чаты", callback_data="biz:list", style=ST_ACTION)],
@@ -1933,7 +2122,6 @@ async def biz_handle_text(update, context):
     return True
 
 
-# ─── Модерация ───
 async def demote(update, context):
     msg = update.message
     if not await is_admin(update, context):
@@ -2526,7 +2714,6 @@ async def schedule_tick(context):
         save_state(force=True)
 
 
-# ─── Business ───
 async def business_antiflood_cmd(update, context, connection_id, chat_id):
     msg = update.business_message
     raw = (msg.text or "").strip()
@@ -2864,11 +3051,17 @@ async def business_handler(update, context):
         rp_key, rp_cfg = find_rp_action(command)
         if rp_key:
             extra = " ".join(parts[1:]).strip() if len(parts) > 1 else ""
+            owner_name = msg.from_user.full_name or str(msg.from_user.id)
+            owner_username = msg.from_user.username
             target_name = (business_chats.get(connection_id, {}).get(chat_id)
                            or "собеседник")
+            if owner_username:
+                a_display = f"@{esc(owner_username)}"
+            else:
+                a_display = f"<b>{esc(owner_name)}</b>"
+            b_display = f"<b>{esc(target_name)}</b>"
             template = rp_pick_variant(rp_key, rp_cfg)
-            text_out = template.format(
-                a="<b>Ты</b>", b=f"<b>{esc(target_name)}</b>")
+            text_out = template.format(a=a_display, b=b_display)
             if extra:
                 text_out += f" {esc(extra)}"
             emoji = rp_cfg.get("emoji", "💫")
@@ -3021,7 +3214,6 @@ async def business_handler(update, context):
                 break
 
 
-# ─── Callback router ───
 async def callback_handler(update, context):
     q = update.callback_query
     data = q.data or ""
@@ -3070,7 +3262,6 @@ async def callback_handler(update, context):
             await q.edit_message_text(f"Ошибка: {esc(e)}", parse_mode="HTML")
 
 
-# ─── Normal handler ───
 async def normal_handler(update, context):
     await maybe_auto_unmute(context)
     msg = update.message or update.edited_message
@@ -3186,7 +3377,6 @@ async def normal_handler(update, context):
                 await antiflood_cmd(update, context)
             return
 
-    # РП-команды
     rp_first = text_lower.split()[0] if text_lower.split() else ""
     rp_key, rp_cfg = find_rp_action(rp_first)
     if rp_key:
@@ -3205,6 +3395,7 @@ async def normal_handler(update, context):
 
     ttt_first = text_lower.split()[0] if text_lower.split() else ""
     if ttt_first in (".крестики", "/крестики", ".ттт", "/ттт", ".ttt", "/ttt"):
+        context.args = text.split()[1:]
         await ttt_start_cmd(update, context)
         return
 
@@ -3241,7 +3432,6 @@ async def normal_handler(update, context):
         await handler(update, context)
 
 
-# ─── Периодические задачи ───
 async def flush_state(context):
     save_state(force=True)
 
