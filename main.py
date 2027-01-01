@@ -110,15 +110,10 @@ rules_text = {}
 schedules = defaultdict(list)
 autoreplies = defaultdict(list)
 
-ttt_games = {}
-TTT_EMPTY = "⬜"
-TTT_X = "❌"
-TTT_O = "⭕"
-
 stats = {
     "mutes": 0, "bans": 0, "kicks": 0, "warns": 0,
     "deleted": 0, "business_deleted": 0, "antiflood_triggers": 0,
-    "spam_sent": 0, "ttt_games": 0,
+    "spam_sent": 0,
 }
 
 flood_tracker = defaultdict(lambda: deque(maxlen=50))
@@ -425,75 +420,6 @@ MEDIA_TYPE_NAMES_RU = {
     "voice": "голосовое", "audio": "аудио", "document": "документ",
     "sticker": "стикер", "animation": "гиф", "other": "медиа",
 }
-
-
-def ttt_new_board():
-    return [TTT_EMPTY] * 9
-
-
-def ttt_winner(board):
-    lines = [(0, 1, 2), (3, 4, 5), (6, 7, 8),
-             (0, 3, 6), (1, 4, 7), (2, 5, 8),
-             (0, 4, 8), (2, 4, 6)]
-    for a, b, c in lines:
-        if board[a] != TTT_EMPTY and board[a] == board[b] == board[c]:
-            return board[a]
-    return None
-
-
-def ttt_full(board):
-    return all(c != TTT_EMPTY for c in board)
-
-
-def ttt_board_keyboard(game_id, board, disabled=False):
-    rows = []
-    for r in range(3):
-        row = []
-        for c in range(3):
-            i = r * 3 + c
-            cell = board[i]
-            if cell == TTT_X:
-                text, style = "❌", "danger"
-            elif cell == TTT_O:
-                text, style = "⭕", "success"
-            else:
-                text, style = "·", "primary"
-            cb = "ttt:noop" if disabled or cell != TTT_EMPTY else f"ttt:{game_id}:{i}"
-            row.append(btn(text, callback_data=cb, style=style))
-        rows.append(row)
-    return InlineKeyboardMarkup(rows)
-
-
-def ttt_best_move(board, bot_mark):
-    human_mark = TTT_X if bot_mark == TTT_O else TTT_O
-
-    def minimax(b, is_bot):
-        w = ttt_winner(b)
-        if w == bot_mark:
-            return 10
-        if w == human_mark:
-            return -10
-        if ttt_full(b):
-            return 0
-        scores = []
-        for i in range(9):
-            if b[i] == TTT_EMPTY:
-                b[i] = bot_mark if is_bot else human_mark
-                scores.append(minimax(b, not is_bot))
-                b[i] = TTT_EMPTY
-        return max(scores) if is_bot else min(scores)
-
-    best_score = -1000
-    best_i = None
-    for i in range(9):
-        if board[i] == TTT_EMPTY:
-            board[i] = bot_mark
-            score = minimax(board, False)
-            board[i] = TTT_EMPTY
-            if score > best_score:
-                best_score = score
-                best_i = i
-    return best_i
 
 
 def load_state():
@@ -875,450 +801,6 @@ async def track_member_status(update, context):
     member_cache[key] = cmu.new_chat_member.status
     _member_cache_ts[key] = time.time()
 
-async def ttt_start_bot(context, msg):
-    board = ttt_new_board()
-    game_id = f"{int(time.time() * 1000)}_{secrets.token_hex(2)}"
-    game = {
-        "board": board, "turn": "X", "mode": "bot",
-        "p1": msg.from_user.id, "p2": 0,
-        "p1_name": msg.from_user.full_name or str(msg.from_user.id),
-        "p2_name": "Бот",
-        "finished": False, "chat_id": msg.chat.id,
-    }
-    ttt_games[(msg.chat.id, game_id)] = game
-    stats["ttt_games"] += 1
-    mark_dirty()
-
-    await msg.reply_text(
-        f"🎮 <b>Крестики-нолики</b>\n\n"
-        f"❌ {esc(game['p1_name'])}\n"
-        f"⭕ Бот\n\n"
-        f"▸ Ход: <b>❌</b> {esc(game['p1_name'])}",
-        parse_mode="HTML",
-        reply_markup=ttt_board_keyboard(game_id, board),
-    )
-
-
-async def ttt_start_duo(context, msg, p1_id, p1_name, p2_id, p2_name):
-    board = ttt_new_board()
-    game_id = f"{int(time.time() * 1000)}_{secrets.token_hex(2)}"
-    game = {
-        "board": board, "turn": "X", "mode": "duo",
-        "p1": p1_id, "p2": p2_id,
-        "p1_name": p1_name, "p2_name": p2_name,
-        "finished": False, "chat_id": msg.chat.id,
-    }
-    ttt_games[(msg.chat.id, game_id)] = game
-    stats["ttt_games"] += 1
-    mark_dirty()
-
-    await msg.reply_text(
-        f"🎮 <b>Крестики-нолики</b>\n\n"
-        f"❌ {esc(p1_name)} <i>(Игрок 1)</i>\n"
-        f"⭕ {esc(p2_name)} <i>(Игрок 2)</i>\n\n"
-        f"▸ Ход: <b>❌</b> {esc(p1_name)}",
-        parse_mode="HTML",
-        reply_markup=ttt_board_keyboard(game_id, board),
-    )
-
-
-async def ttt_start_private_duo(context, msg, p1_user, p2_user):
-    board = ttt_new_board()
-    game_id = f"{int(time.time() * 1000)}_{secrets.token_hex(2)}"
-    game = {
-        "board": board, "turn": "X", "mode": "private_duo",
-        "p1": p1_user.id, "p2": p2_user.id,
-        "p1_name": p1_user.full_name or str(p1_user.id),
-        "p2_name": p2_user.full_name or str(p2_user.id),
-        "p1_chat_id": p1_user.id,
-        "p2_chat_id": p2_user.id,
-        "finished": False,
-        "chat_id": msg.chat.id,
-        "accepted": False,
-        "p1_msg_id": None,
-        "p2_msg_id": None,
-    }
-    ttt_games[(msg.chat.id, game_id)] = game
-    stats["ttt_games"] += 1
-    mark_dirty()
-
-    kb = InlineKeyboardMarkup([[
-        btn("✅ Принять игру", callback_data=f"ttt:accept:{game_id}", style=ST_OK),
-        btn("❌ Отклонить", callback_data=f"ttt:decline:{game_id}", style=ST_ACTION),
-    ]])
-    try:
-        await context.bot.send_message(
-            chat_id=p2_user.id,
-            text=(f"🎮 <b>Вас приглашают в крестики-нолики!</b>\n\n"
-                  f"❌ <b>{esc(game['p1_name'])}</b> хочет сыграть с вами.\n\n"
-                  f"Нажмите кнопку, чтобы принять."),
-            parse_mode="HTML",
-            reply_markup=kb)
-    except Exception as e:
-        await msg.reply_text(
-            f"❌ Не удалось отправить приглашение: {esc(e)}\n\n"
-            f"Возможно, пользователь не начинал диалог с ботом.",
-            parse_mode="HTML")
-        ttt_games.pop((msg.chat.id, game_id), None)
-        return
-
-    await msg.reply_text(
-        f"🎮 <b>Приглашение отправлено</b>\n\n"
-        f"👤 <b>{esc(game['p2_name'])}</b> получил приглашение.\n"
-        f"Игра начнётся, когда он(а) примет.",
-        parse_mode="HTML")
-
-
-async def ttt_accept_callback(update, context):
-    q = update.callback_query
-    data = q.data or ""
-    parts = data.split(":")
-    if len(parts) != 3:
-        await q.answer()
-        return
-    action = parts[1]
-    game_id = parts[2]
-
-    found_key = None
-    game = None
-    for key, g in ttt_games.items():
-        if key[1] == game_id:
-            found_key = key
-            game = g
-            break
-
-    if not game:
-        await q.answer("Игра не найдена или устарела.", show_alert=True)
-        return
-
-    user_id = q.from_user.id
-
-    if action == "decline":
-        if user_id != game["p2"]:
-            await q.answer("Это не ваше приглашение.", show_alert=True)
-            return
-        ttt_games.pop(found_key, None)
-        await q.answer("Игра отклонена.")
-        try:
-            await q.edit_message_text("❌ Вы отклонили приглашение.")
-        except Exception:
-            pass
-        try:
-            await context.bot.send_message(
-                chat_id=game["p1_chat_id"],
-                text=f"❌ <b>{esc(game['p2_name'])}</b> отклонил(а) приглашение.",
-                parse_mode="HTML")
-        except Exception:
-            pass
-        return
-
-    if action == "accept":
-        if user_id != game["p2"]:
-            await q.answer("Это не ваше приглашение.", show_alert=True)
-            return
-        if game.get("accepted"):
-            await q.answer("Игра уже принята.", show_alert=True)
-            return
-        game["accepted"] = True
-        await q.answer("Игра началась!")
-
-        text = (f"🎮 <b>Крестики-нолики</b>\n\n"
-                f"❌ {esc(game['p1_name'])}\n"
-                f"⭕ {esc(game['p2_name'])}\n\n"
-                f"▸ Ход: <b>❌</b> {esc(game['p1_name'])}")
-        kb = ttt_board_keyboard(game_id, game["board"])
-
-        try:
-            await q.edit_message_text(text, parse_mode="HTML", reply_markup=kb)
-            game["p2_msg_id"] = q.message.message_id
-        except Exception:
-            pass
-
-        try:
-            m = await context.bot.send_message(
-                chat_id=game["p1_chat_id"],
-                text=text,
-                parse_mode="HTML",
-                reply_markup=kb)
-            game["p1_msg_id"] = m.message_id
-        except Exception:
-            pass
-        return
-
-    await q.answer()
-
-
-async def ttt_start_private_duo_cmd(update, context):
-    msg = update.message
-    if not msg or not msg.from_user:
-        return
-
-    args = context.args or []
-    if not args:
-        await msg.reply_text(
-            "🎮 <b>Крестики-нолики в личке</b>\n\n"
-            "• <code>.крестики</code> — против бота\n"
-            "• <code>.крестики @username</code> — пригласить друга\n\n"
-            "Друг должен был хотя бы раз написать боту.",
-            parse_mode="HTML")
-        return
-
-    target_arg = args[0]
-    if not target_arg.startswith("@"):
-        await msg.reply_text(
-            "❌ Укажи <code>@username</code> друга.",
-            parse_mode="HTML")
-        return
-
-    target_id = await resolve_target_async(context, msg.chat.id, target_arg)
-    if not target_id:
-        await msg.reply_text(
-            f"❌ Пользователь {esc(target_arg)} не найден.\n\n"
-            f"Он должен был хотя бы раз написать боту или быть в известных пользователях.",
-            parse_mode="HTML")
-        return
-
-    if target_id == msg.from_user.id:
-        await msg.reply_text("❌ Нельзя играть с самим собой.")
-        return
-
-    try:
-        target_user = await context.bot.get_chat(target_id)
-    except Exception:
-        await msg.reply_text("❌ Не удалось получить данные пользователя.")
-        return
-
-    await ttt_start_private_duo(context, msg, msg.from_user, target_user)
-
-
-async def ttt_callback(update, context):
-    q = update.callback_query
-    data = q.data or ""
-    parts = data.split(":")
-    if len(parts) < 2:
-        await q.answer()
-        return
-    if parts[1] == "noop":
-        await q.answer("Занято или игра окончена.", show_alert=False)
-        return
-    if parts[1] in ("accept", "decline"):
-        await ttt_accept_callback(update, context)
-        return
-    if len(parts) != 3:
-        await q.answer()
-        return
-
-    game_id = parts[1]
-    try:
-        idx = int(parts[2])
-    except ValueError:
-        await q.answer()
-        return
-
-    chat_id = q.message.chat.id
-    key = (chat_id, game_id)
-    game = ttt_games.get(key)
-
-    if not game and game_id:
-        for k, g in ttt_games.items():
-            if k[1] == game_id:
-                game = g
-                key = k
-                break
-
-    if not game:
-        await q.answer("Игра не найдена или устарела.", show_alert=True)
-        return
-    if game["finished"]:
-        await q.answer("Игра уже окончена.", show_alert=True)
-        return
-
-    board = game["board"]
-    if board[idx] != TTT_EMPTY:
-        await q.answer("Клетка занята.", show_alert=False)
-        return
-
-    user_id = q.from_user.id
-    mark_now = game["turn"]
-
-    if mark_now == "X" and user_id != game["p1"]:
-        await q.answer(f"Сейчас ход ❌ ({game['p1_name']}).", show_alert=True)
-        return
-    if mark_now == "O":
-        if game.get("mode") == "bot":
-            await q.answer("Сейчас ход бота, подожди.", show_alert=True)
-            return
-        if user_id != game["p2"]:
-            await q.answer(f"Сейчас ход ⭕ ({game['p2_name']}).", show_alert=True)
-            return
-
-    board[idx] = TTT_X if mark_now == "X" else TTT_O
-
-    async def broadcast(text, kb):
-        try:
-            await q.edit_message_text(text, parse_mode="HTML", reply_markup=kb)
-        except Exception:
-            pass
-        if game.get("mode") == "private_duo":
-            if game.get("p1_msg_id") and game["p1"] != user_id:
-                try:
-                    await context.bot.edit_message_text(
-                        chat_id=game["p1_chat_id"],
-                        message_id=game["p1_msg_id"],
-                        text=text, parse_mode="HTML", reply_markup=kb)
-                except Exception:
-                    pass
-            if game.get("p2_msg_id") and game["p2"] != user_id:
-                try:
-                    await context.bot.edit_message_text(
-                        chat_id=game["p2_chat_id"],
-                        message_id=game["p2_msg_id"],
-                        text=text, parse_mode="HTML", reply_markup=kb)
-                except Exception:
-                    pass
-
-    winner = ttt_winner(board)
-    if winner:
-        game["finished"] = True
-        name = game['p1_name'] if winner == TTT_X else game['p2_name']
-        await q.answer()
-        text = (f"🎮 <b>Крестики-нолики</b>\n\n"
-                f"🏆 Победили {winner}! <i>({esc(name)})</i>")
-        kb = ttt_board_keyboard(game_id, board, disabled=True)
-        await broadcast(text, kb)
-        ttt_games.pop(key, None)
-        return
-
-    if ttt_full(board):
-        game["finished"] = True
-        await q.answer()
-        text = "🎮 <b>Крестики-нолики</b>\n\n🤝 Ничья!"
-        kb = ttt_board_keyboard(game_id, board, disabled=True)
-        await broadcast(text, kb)
-        ttt_games.pop(key, None)
-        return
-
-    game["turn"] = "O" if mark_now == "X" else "X"
-
-    if game.get("mode") == "bot" and game["turn"] == "O":
-        await q.answer()
-        await q.edit_message_text(
-            "🎮 <b>Крестики-нолики</b>\n\n🤖 Бот думает…",
-            parse_mode="HTML",
-            reply_markup=ttt_board_keyboard(game_id, board, disabled=True))
-        if context.job_queue:
-            context.job_queue.run_once(
-                _ttt_bot_move, when=0.6,
-                data={"chat_id": chat_id, "game_id": game_id,
-                      "message_id": q.message.message_id},
-                name=f"ttt_bot_{chat_id}_{game_id}")
-        else:
-            await _ttt_bot_move_now(context, chat_id, game_id, q.message.message_id)
-        return
-
-    next_name = game["p2_name"] if game["turn"] == "O" else game["p1_name"]
-    next_mark = "⭕" if game["turn"] == "O" else "❌"
-    await q.answer()
-    text = (f"🎮 <b>Крестики-нолики</b>\n\n"
-            f"❌ {esc(game['p1_name'])}\n"
-            f"⭕ {esc(game['p2_name'])}\n\n"
-            f"▸ Ход: <b>{next_mark}</b> {esc(next_name)}")
-    kb = ttt_board_keyboard(game_id, board)
-    await broadcast(text, kb)
-
-
-async def _ttt_bot_move(context):
-    data = context.job.data
-    await _ttt_bot_move_now(context, data["chat_id"], data["game_id"],
-                            data["message_id"])
-
-
-async def _ttt_bot_move_now(context, chat_id, game_id, message_id):
-    key = (chat_id, game_id)
-    game = ttt_games.get(key)
-    if not game or game["finished"]:
-        return
-    board = game["board"]
-    best = ttt_best_move(board, TTT_O)
-    if best is None:
-        return
-    board[best] = TTT_O
-
-    winner = ttt_winner(board)
-    if winner:
-        game["finished"] = True
-        try:
-            await context.bot.edit_message_text(
-                chat_id=chat_id, message_id=message_id,
-                text="🎮 <b>Крестики-нолики</b>\n\n🏆 Победили ⭕! <i>(Бот)</i>",
-                parse_mode="HTML",
-                reply_markup=ttt_board_keyboard(game_id, board, disabled=True))
-        except Exception:
-            pass
-        ttt_games.pop(key, None)
-        return
-
-    if ttt_full(board):
-        game["finished"] = True
-        try:
-            await context.bot.edit_message_text(
-                chat_id=chat_id, message_id=message_id,
-                text="🎮 <b>Крестики-нолики</b>\n\n🤝 Ничья!",
-                parse_mode="HTML",
-                reply_markup=ttt_board_keyboard(game_id, board, disabled=True))
-        except Exception:
-            pass
-        ttt_games.pop(key, None)
-        return
-
-    game["turn"] = "X"
-    try:
-        await context.bot.edit_message_text(
-            chat_id=chat_id, message_id=message_id,
-            text=(f"🎮 <b>Крестики-нолики</b>\n\n"
-                  f"❌ {esc(game['p1_name'])}\n"
-                  f"⭕ Бот\n\n"
-                  f"▸ Ход: <b>❌</b> {esc(game['p1_name'])}"),
-            parse_mode="HTML",
-            reply_markup=ttt_board_keyboard(game_id, board))
-    except Exception:
-        pass
-
-
-async def ttt_start_cmd(update, context):
-    msg = update.message
-    if not msg or not msg.from_user:
-        return
-
-    if msg.chat.type == "private":
-        args = context.args or []
-        if args and args[0].startswith("@"):
-            await ttt_start_private_duo_cmd(update, context)
-            return
-        await ttt_start_bot(context, msg)
-        return
-
-    if not msg.reply_to_message or not msg.reply_to_message.from_user:
-        await msg.reply_text(
-            "🎮 Чтобы сыграть с другом в группе, ответь (реплаем) "
-            "на его сообщение и напиши <code>.крестики 2</code>.",
-            parse_mode="HTML")
-        return
-
-    p1 = msg.from_user
-    p2 = msg.reply_to_message.from_user
-
-    if p2.id == p1.id:
-        await msg.reply_text("❌ Нельзя играть с самим собой.")
-        return
-    if p2.is_bot:
-        await msg.reply_text("❌ Нельзя играть с ботом.")
-        return
-
-    await ttt_start_duo(context, msg,
-        p1.id, p1.full_name or str(p1.id),
-        p2.id, p2.full_name or str(p2.id))
-
 
 def main_menu_keyboard():
     return InlineKeyboardMarkup([
@@ -1329,8 +811,7 @@ def main_menu_keyboard():
          btn("📊 Статистика", callback_data="menu:stats", style=ST_NAV)],
         [btn("💬 Авторизация чата", callback_data="menu:business", style=ST_NAV),
          btn("🎛 Управление", callback_data="biz:list", style=ST_ACTION)],
-        [btn("🎮 Игры", callback_data="menu:games", style=ST_GAME),
-         btn("💫 РП", callback_data="menu:rp", style=ST_GAME)],
+        [btn("💫 РП", callback_data="menu:rp", style=ST_GAME)],
         [btn(f"🆘 Поддержка @{SUPPORT_USERNAME}", url=SUPPORT_URL, style=ST_OK)],
         [btn("📢 Новости", url=NEWS_CHANNEL_URL, style=ST_NAV)],
     ])
@@ -1340,8 +821,7 @@ def commands_category_keyboard():
     return InlineKeyboardMarkup([
         [btn("👥 Для групп", callback_data="menu:cmd_group", style=ST_NAV)],
         [btn("💬 Для личных чатов", callback_data="menu:cmd_business", style=ST_NAV)],
-        [btn("🎮 Игры", callback_data="menu:games", style=ST_GAME),
-         btn("💫 РП", callback_data="menu:rp", style=ST_GAME)],
+        [btn("💫 РП", callback_data="menu:rp", style=ST_GAME)],
         [btn("⬅️ Назад", callback_data="menu:main", style=ST_NAV)],
     ])
 
@@ -1370,8 +850,7 @@ def group_commands_keyboard():
          btn("🗑 /delschedule", callback_data="cmd:delschedule")],
         [btn("🧹 /demote", callback_data="cmd:demote"),
          btn("📊 /stats", callback_data="cmd:stats")],
-        [btn("🎮 /крестики 2", callback_data="cmd:ttt", style=ST_GAME),
-         btn("💫 /rp", callback_data="cmd:rp", style=ST_GAME)],
+        [btn("💫 /rp", callback_data="cmd:rp", style=ST_GAME)],
         [btn("⬅️ Назад", callback_data="menu:commands", style=ST_NAV)],
     ])
 
@@ -1385,13 +864,6 @@ def business_commands_keyboard():
          btn("🌊 .antiflood", callback_data="cmd:bantiflood")],
         [btn("📨 .spam", callback_data="cmd:spam")],
         [btn("💫 РП (в группе)", callback_data="cmd:rp", style=ST_GAME)],
-        [btn("⬅️ Назад", callback_data="menu:commands", style=ST_NAV)],
-    ])
-
-
-def games_keyboard():
-    return InlineKeyboardMarkup([
-        [btn("🎮 Крестики-нолики", callback_data="cmd:ttt", style=ST_GAME)],
         [btn("⬅️ Назад", callback_data="menu:commands", style=ST_NAV)],
     ])
 
@@ -1420,7 +892,6 @@ MENU_GREETING = (
     "• Автоматически удалять спам и флуд\n"
     "• Вести варны, стоп-слова, приветствия\n"
     "• Работать через <b>Авторизацию чата</b>\n"
-    "• Запускать игру «Крестики-нолики»\n"
     "• РП-команды: поцеловать, обнять, чмок, дроч и др.\n\n"
     f"🆘 <b>Поддержка:</b> @{SUPPORT_USERNAME}\n"
     f"📢 <b>Новости:</b> {NEWS_CHANNEL_TITLE}\n\n"
@@ -1431,7 +902,6 @@ MENU_COMMANDS_HEADER = (
     "📋 <b>Команды</b>\n\n"
     "• <b>Для групп</b> — команды с <code>/</code>.\n"
     "• <b>Для личных чатов</b> — команды с <code>.</code>.\n"
-    "• <b>Игры</b> — развлечения.\n"
     "• <b>РП</b> — ролевые команды."
 )
 
@@ -1440,10 +910,6 @@ MENU_HELP = (
     "1. Добавь меня в группу и сделай админом.\n"
     "2. Отключи Privacy Mode в @BotFather.\n"
     "3. Для управления личкой — подключи через <b>Авторизацию чата</b>.\n\n"
-    "<b>Игра:</b>\n"
-    "• В личке с ботом: <code>.крестики</code> — против бота\n"
-    "• В личке с другом: <code>.крестики @username</code> — пригласить\n"
-    "• В группе: реплай на друга + <code>.крестики 2</code>\n\n"
     "<b>РП:</b>\n"
     "• В группе: реплай на друга + <code>.обнять</code>\n"
     "• С @username: <code>.обнять @username</code>\n"
@@ -1494,15 +960,6 @@ COMMAND_DETAILS = {
     "bautoreply": "💬 <b>.autoreply</b>\n\n<code>.autoreply привет = Привет!</code>",
     "bantiflood": "🌊 <b>.antiflood</b>\n\n<code>.antiflood 20 15 5m</code>",
     "spam": f"📨 <b>.spam</b>\n\n<code>.spam &lt;кол-во&gt; &lt;текст&gt;</code>\nМаксимум: {SPAM_LIMIT}",
-    "ttt": (
-        "🎮 <b>Крестики-нолики</b>\n\n"
-        "<b>В личке с ботом:</b>\n"
-        "• <code>.крестики</code> — против бота\n"
-        "• <code>.крестики @username</code> — пригласить друга\n\n"
-        "<b>В группе:</b>\n"
-        "• Реплай на друга + <code>.крестики 2</code>\n\n"
-        "Первый — ❌, второй — ⭕."
-    ),
     "rp": (
         "💫 <b>РП-команды</b>\n\n"
         "Доступно: поцеловать, дроч, чмок, обнять, ударить, "
@@ -1599,7 +1056,6 @@ TITLES = {
     "menu:commands": "📋 <b>Команды</b>",
     "menu:cmd_group": "👥 <b>Команды для групп</b>",
     "menu:cmd_business": "💬 <b>Команды для личных чатов</b>",
-    "menu:games": "🎮 <b>Игры</b>",
     "menu:rp": "💫 <b>РП-команды</b>",
     "menu:rules": "📖 <b>Правила чата</b>",
     "menu:help": "❓ <b>Помощь</b>",
@@ -1640,10 +1096,6 @@ async def menu_callback(update, context):
     if data == "menu:cmd_business":
         await safe_edit(q, TITLES["menu:cmd_business"],
             parse_mode="HTML", reply_markup=business_commands_keyboard())
-        return
-    if data == "menu:games":
-        await safe_edit(q, TITLES["menu:games"],
-            parse_mode="HTML", reply_markup=games_keyboard())
         return
     if data == "menu:rp":
         await safe_edit(q, TITLES["menu:rp"],
@@ -1695,9 +1147,7 @@ async def menu_callback(update, context):
                 await safe_edit(q, "\n".join(lines), parse_mode="HTML", reply_markup=back)
                 return
         text = COMMAND_DETAILS.get(key, "Нет информации.")
-        if key == "ttt":
-            back_to = "menu:games"
-        elif key == "rp":
+        if key == "rp":
             back_to = "menu:rp"
         elif key in ("mute", "tmute", "unmute", "ban", "kick", "unban", "warn",
                      "warns", "unwarn", "mutelist", "unmuteall", "antiflood",
@@ -1732,8 +1182,7 @@ async def menu_callback(update, context):
             f"• Удалено: {stats['deleted']}\n"
             f"• Business удалено: {stats['business_deleted']}\n"
             f"• Антифлуд: {stats['antiflood_triggers']}\n"
-            f"• Спам: {stats['spam_sent']}\n"
-            f"• Игр: {stats['ttt_games']}")
+            f"• Спам: {stats['spam_sent']}")
         await safe_edit(q, text, parse_mode="HTML",
             reply_markup=main_menu_keyboard())
         return
@@ -2470,8 +1919,7 @@ async def stats_cmd(update, context):
         f"• Удалено: {stats['deleted']}\n"
         f"• Business удалено: {stats['business_deleted']}\n"
         f"• Антифлуд: {stats['antiflood_triggers']}\n"
-        f"• Спам: {stats['spam_sent']}\n"
-        f"• Игр: {stats['ttt_games']}",
+        f"• Спам: {stats['spam_sent']}",
         parse_mode="HTML")
 
 
@@ -2961,7 +2409,7 @@ async def business_handler(update, context):
         if msg.from_user.username:
             display = f"@{msg.from_user.username}"
         else:
-            display = msg.from_user.full_name or str(chat_id)
+            display = msg.from_user.full_name or "Собеседник"
         business_chats.setdefault(connection_id, {})[chat_id] = display
         mark_dirty()
         save_state()
@@ -3060,7 +2508,7 @@ async def business_handler(update, context):
             owner_name = msg.from_user.full_name or str(msg.from_user.id)
             owner_username = msg.from_user.username
             target_name = (business_chats.get(connection_id, {}).get(chat_id)
-                           or str(chat_id))
+                           or "Собеседник")
             if owner_username:
                 a_display = f"@{esc(owner_username)}"
             else:
@@ -3087,22 +2535,6 @@ async def business_handler(update, context):
             rp_stats[rp_key] += 1
             mark_dirty()
             save_state()
-            return
-
-        if command in {".крестики", "/крестики", ".ттт", "/ттт", ".ttt", "/ttt"}:
-            await context.bot.send_message(chat_id=chat_id,
-                text="🎮 <b>Крестики-нолики</b>\n\n"
-                     "⚠️ В авторизованном чате inline-кнопки не работают "
-                     "(ограничение Telegram).\n\n"
-                     "Напиши мне в личку <code>.крестики 2</code> — сыграешь против бота.",
-                parse_mode="HTML",
-                business_connection_id=connection_id)
-            try:
-                await context.bot.delete_business_messages(
-                    business_connection_id=connection_id,
-                    message_ids=[msg.message_id])
-            except Exception:
-                pass
             return
 
         if command in {".autoreply", "/autoreply"}:
@@ -3235,9 +2667,6 @@ async def callback_handler(update, context):
         return
     if data.startswith("biz:"):
         await biz_handle_callback(update, context)
-        return
-    if data.startswith("ttt:"):
-        await ttt_callback(update, context)
         return
     if data.startswith("menu:") or data.startswith("cmd:"):
         await menu_callback(update, context)
@@ -3402,12 +2831,6 @@ async def normal_handler(update, context):
         await rp_action(update, context, rp_key, rp_cfg, extra, target_arg=target_arg)
         return
 
-    ttt_first = text_lower.split()[0] if text_lower.split() else ""
-    if ttt_first in (".крестики", "/крестики", ".ттт", "/ттт", ".ttt", "/ttt"):
-        context.args = text.split()[1:]
-        await ttt_start_cmd(update, context)
-        return
-
     if not text.startswith("/"):
         return
     parts = text.split()
@@ -3445,17 +2868,6 @@ async def flush_state(context):
     save_state(force=True)
 
 
-async def cleanup_games(context):
-    now = time.time()
-    for key in list(ttt_games.keys()):
-        try:
-            created = int(key[1].split("_")[0]) / 1000
-            if now - created > 3600:
-                ttt_games.pop(key, None)
-        except Exception:
-            ttt_games.pop(key, None)
-
-
 async def cleanup_pending(context):
     now = time.time()
     for uid in list(pending_action.keys()):
@@ -3487,7 +2899,6 @@ def main():
         app.job_queue.run_repeating(auto_unmute, interval=60, first=10)
         app.job_queue.run_repeating(schedule_tick, interval=60, first=20)
         app.job_queue.run_repeating(flush_state, interval=10, first=10)
-        app.job_queue.run_repeating(cleanup_games, interval=300, first=60)
         app.job_queue.run_repeating(cleanup_pending, interval=60, first=30)
 
     app.add_handler(TypeHandler(Update, business_handler), group=1)
