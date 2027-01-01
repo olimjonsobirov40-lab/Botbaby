@@ -139,29 +139,103 @@ def mark_dirty():
 
 
 # ─── РП-команды ───
-# Шаблоны: {a} — автор, {b} — цель, {extra} — доп. текст (если есть)
 RP_ACTIONS = {
     "поцеловать": {
         "aliases": (".поцеловать", "/поцеловать", ".поцелуй", "/поцелуй"),
-        "template": "{a} нежно поцеловал(а) {b}",
+        "variants": [
+            "{a} нежно поцеловал(а) {b}",
+            "{a} страстно поцеловал(а) {b}",
+            "{a} чмокнул(а) {b} в щёчку",
+            "{a} поцеловал(а) {b} в губы",
+        ],
+        "emoji": "😘",
     },
     "дроч": {
         "aliases": (".дроч", "/дроч", ".дрочить", "/дрочить"),
-        "template": "{a} подрочил(а) на {b}",
+        "variants": [
+            "{a} подрочил(а) на {b}",
+            "{a} дрочит на {b}",
+        ],
+        "emoji": "🔞",
     },
     "чмок": {
         "aliases": (".чмок", "/чмок", ".чмокнуть", "/чмокнуть"),
-        "template": "{a} нежно чмокнул(а) {b}",
+        "variants": [
+            "{a} нежно чмокнул(а) {b}",
+            "{a} чмокнул(а) {b}",
+        ],
+        "emoji": "😗",
     },
     "обнять": {
         "aliases": (".обнять", "/обнять", ".обними", "/обними"),
-        "template": "{a} обнял(а) {b}",
+        "variants": [
+            "{a} обнял(а) {b}",
+            "{a} крепко обнял(а) {b}",
+            "{a} нежно обнял(а) {b}",
+            "{a} заключил(а) {b} в объятия",
+        ],
+        "emoji": "🤗",
+    },
+    "ударить": {
+        "aliases": (".ударить", "/ударить", ".ударь", "/ударь"),
+        "variants": [
+            "{a} ударил(а) {b}",
+            "{a} стукнул(а) {b}",
+            "{a} дал(а) пощёчину {b}",
+        ],
+        "emoji": "👊",
+    },
+    "погладить": {
+        "aliases": (".погладить", "/погладить", ".погладь", "/погладь"),
+        "variants": [
+            "{a} погладил(а) {b}",
+            "{a} ласково погладил(а) {b} по голове",
+        ],
+        "emoji": "🤚",
+    },
+    "укусить": {
+        "aliases": (".укусить", "/укусить", ".укуси", "/укуси"),
+        "variants": [
+            "{a} укусил(а) {b}",
+            "{a} нежно укусил(а) {b}",
+        ],
+        "emoji": "🦷",
+    },
+    "лизнуть": {
+        "aliases": (".лизнуть", "/лизнуть", ".лизни", "/лизни"),
+        "variants": [
+            "{a} лизнул(а) {b}",
+            "{a} облизнул(а) {b}",
+        ],
+        "emoji": "👅",
+    },
+    "шлёпнуть": {
+        "aliases": (".шлёпнуть", "/шлёпнуть", ".шлепнуть", "/шлепнуть",
+                    ".шлёп", "/шлёп"),
+        "variants": [
+            "{a} шлёпнул(а) {b}",
+            "{a} звонко шлёпнул(а) {b}",
+        ],
+        "emoji": "👋",
+    },
+    "пнуть": {
+        "aliases": (".пнуть", "/пнуть", ".пни", "/пни"),
+        "variants": [
+            "{a} пнул(а) {b}",
+            "{a} легонько пнул(а) {b}",
+        ],
+        "emoji": "🦶",
     },
 }
 
+rp_custom_texts = {}
+rp_cooldowns = {}
+RP_COOLDOWN_SECONDS = 3
+rp_stats = defaultdict(int)
+rp_mutual = defaultdict(int)
+
 
 def find_rp_action(word):
-    """Возвращает (key, config) если word — РП-команда, иначе (None, None)."""
     w = word.lower()
     for key, cfg in RP_ACTIONS.items():
         if w in cfg["aliases"]:
@@ -169,24 +243,52 @@ def find_rp_action(word):
     return None, None
 
 
-async def rp_action(update, context, key, cfg, extra_text):
+def rp_pick_variant(key, cfg):
+    custom = rp_custom_texts.get(key)
+    if custom:
+        return custom
+    variants = cfg.get("variants") or [cfg.get("template", "{a} {b}")]
+    return random.choice(variants)
+
+
+async def rp_action(update, context, key, cfg, extra_text, target_arg=None):
     msg = update.message
     if not msg or not msg.from_user:
         return
 
     actor = msg.from_user
     actor_name = actor.full_name or str(actor.id)
+    chat_id = msg.chat.id
+
+    cd_key = (actor.id, key)
+    now_ts = time.time()
+    last_ts = rp_cooldowns.get(cd_key, 0)
+    if now_ts - last_ts < RP_COOLDOWN_SECONDS:
+        left = int(RP_COOLDOWN_SECONDS - (now_ts - last_ts)) + 1
+        await msg.reply_text(
+            f"⏳ Подожди {left} сек. перед повторным <code>{esc(key)}</code>.",
+            parse_mode="HTML")
+        return
+    rp_cooldowns[cd_key] = now_ts
 
     target = None
     if msg.reply_to_message and msg.reply_to_message.from_user:
         target = msg.reply_to_message.from_user
+    elif target_arg:
+        target_id = await resolve_target_async(context, chat_id, target_arg)
+        if target_id:
+            try:
+                tm = await context.bot.get_chat(target_id)
+                target = tm
+            except Exception:
+                target = None
     elif msg.chat.type == "private":
         target = context.bot
 
     if target is None:
         await msg.reply_text(
             f"😘 Чтобы выполнить <code>{esc(key)}</code>, ответь (реплаем) "
-            f"на сообщение или напиши в личке с ботом.",
+            f"на сообщение, укажи <code>@username</code> или напиши в личке с ботом.",
             parse_mode="HTML")
         return
 
@@ -198,16 +300,104 @@ async def rp_action(update, context, key, cfg, extra_text):
         await msg.reply_text("❌ Нельзя применить к боту.")
         return
 
-    target_name = target.full_name or str(target.id)
+    target_name = getattr(target, "full_name", None) or str(target.id)
 
-    text = cfg["template"].format(
+    mutual_key = (actor.id, target.id, key)
+    mutual_count = rp_mutual[mutual_key] + 1
+    rp_mutual[mutual_key] = mutual_count
+
+    template = rp_pick_variant(key, cfg)
+    text = template.format(
         a=f"<b>{esc(actor_name)}</b>",
         b=f"<b>{esc(target_name)}</b>")
 
     if extra_text:
         text += f" {esc(extra_text)}"
 
+    emoji = cfg.get("emoji", "💫")
+    if mutual_count >= 2:
+        text = f"{emoji} <i>Взаимно!</i>\n" + text
+    else:
+        text = f"{emoji} " + text
+
     await msg.reply_text(text, parse_mode="HTML")
+
+    rp_stats[key] += 1
+    mark_dirty()
+    save_state()
+
+
+async def rp_stats_cmd(update, context):
+    if not await is_admin(update, context):
+        return
+    if not rp_stats:
+        await update.message.reply_text("📊 РП-статистика пуста.")
+        return
+    lines = ["📊 <b>РП-статистика</b>\n"]
+    for key, count in sorted(rp_stats.items(), key=lambda x: -x[1]):
+        emoji = RP_ACTIONS.get(key, {}).get("emoji", "•")
+        lines.append(f"{emoji} <code>{esc(key)}</code> — {count}")
+    await update.message.reply_text("\n".join(lines), parse_mode="HTML")
+
+
+async def rp_menu_cmd(update, context):
+    if not update.message:
+        return
+    lines = ["💫 <b>РП-команды</b>\n"]
+    for key, cfg in RP_ACTIONS.items():
+        emoji = cfg.get("emoji", "•")
+        aliases = ", ".join(cfg["aliases"][:2])
+        lines.append(f"{emoji} <code>{esc(key)}</code> — {esc(aliases)}")
+    lines.append("\n<i>Использование:</i>")
+    lines.append("• В группе: реплай на сообщение + <code>.обнять</code>")
+    lines.append("• С @username: <code>.обнять @username</code>")
+    lines.append("• С доп. текстом: <code>.обнять крепко крепко</code>")
+    await update.message.reply_text("\n".join(lines), parse_mode="HTML")
+
+
+async def rp_set_cmd(update, context):
+    if not await is_admin(update, context):
+        return
+    args = context.args or []
+    if len(args) < 2:
+        await update.message.reply_text(
+            "Использование: <code>/rpset обнять {a} обнял(а) {b}</code>\n"
+            "Или <code>/rpset обнять reset</code> — вернуть стандарт.",
+            parse_mode="HTML")
+        return
+    key = args[0].lower()
+    if key not in RP_ACTIONS:
+        await update.message.reply_text(f"❌ Команда <code>{esc(key)}</code> не найдена.",
+                                        parse_mode="HTML")
+        return
+    rest = " ".join(args[1:]).strip()
+    if rest.lower() == "reset":
+        rp_custom_texts.pop(key, None)
+        mark_dirty()
+        save_state()
+        await update.message.reply_text(f"✅ Текст для <code>{esc(key)}</code> сброшен.",
+                                        parse_mode="HTML")
+        return
+    rp_custom_texts[key] = rest
+    mark_dirty()
+    save_state()
+    await update.message.reply_text(
+        f"✅ Текст для <code>{esc(key)}</code> обновлён:\n<code>{esc(rest)}</code>",
+        parse_mode="HTML")
+
+
+async def rp_list_cmd(update, context):
+    if not await is_admin(update, context):
+        return
+    lines = ["📝 <b>Тексты РП</b>\n"]
+    for key, cfg in RP_ACTIONS.items():
+        custom = rp_custom_texts.get(key)
+        if custom:
+            lines.append(f"<code>{esc(key)}</code> <i>(custom)</i>: {esc(custom)}")
+        else:
+            variants = cfg.get("variants", [])
+            lines.append(f"<code>{esc(key)}</code>: {len(variants)} вариантов")
+    await update.message.reply_text("\n".join(lines), parse_mode="HTML")
 
 
 # ─── Media ───
@@ -371,6 +561,9 @@ def load_state():
             "username": data.get("username"),
             "first_name": data.get("first_name"),
             "last_name": data.get("last_name")}
+    for k, v in raw.get("rp_stats", {}).items():
+        rp_stats[k] = int(v)
+    rp_custom_texts.update(raw.get("rp_custom_texts", {}))
 
 
 def save_state(force=False):
@@ -411,6 +604,8 @@ def save_state(force=False):
                         for cid, lst in autoreplies.items() for a in lst],
         "stats": stats,
         "user_activity": {str(uid): data for uid, data in user_activity.items()},
+        "rp_stats": dict(rp_stats),
+        "rp_custom_texts": rp_custom_texts,
     }
     try:
         tmp = STATE_FILE.with_suffix(".json.tmp")
@@ -941,7 +1136,8 @@ def main_menu_keyboard():
          btn("📊 Статистика", callback_data="menu:stats", style=ST_NAV)],
         [btn("💬 Авторизация чата", callback_data="menu:business", style=ST_NAV),
          btn("🎛 Управление", callback_data="biz:list", style=ST_ACTION)],
-        [btn("🎮 Игры", callback_data="menu:games", style=ST_GAME)],
+        [btn("🎮 Игры", callback_data="menu:games", style=ST_GAME),
+         btn("💫 РП", callback_data="menu:rp", style=ST_GAME)],
         [btn(f"🆘 Поддержка @{SUPPORT_USERNAME}", url=SUPPORT_URL, style=ST_OK)],
         [btn("📢 Новости", url=NEWS_CHANNEL_URL, style=ST_NAV)],
     ])
@@ -951,7 +1147,8 @@ def commands_category_keyboard():
     return InlineKeyboardMarkup([
         [btn("👥 Для групп", callback_data="menu:cmd_group", style=ST_NAV)],
         [btn("💬 Для личных чатов", callback_data="menu:cmd_business", style=ST_NAV)],
-        [btn("🎮 Игры", callback_data="menu:games", style=ST_GAME)],
+        [btn("🎮 Игры", callback_data="menu:games", style=ST_GAME),
+         btn("💫 РП", callback_data="menu:rp", style=ST_GAME)],
         [btn("⬅️ Назад", callback_data="menu:main", style=ST_NAV)],
     ])
 
@@ -980,7 +1177,8 @@ def group_commands_keyboard():
          btn("🗑 /delschedule", callback_data="cmd:delschedule")],
         [btn("🧹 /demote", callback_data="cmd:demote"),
          btn("📊 /stats", callback_data="cmd:stats")],
-        [btn("🎮 /крестики 2", callback_data="cmd:ttt", style=ST_GAME)],
+        [btn("🎮 /крестики 2", callback_data="cmd:ttt", style=ST_GAME),
+         btn("💫 /rp", callback_data="cmd:rp", style=ST_GAME)],
         [btn("⬅️ Назад", callback_data="menu:commands", style=ST_NAV)],
     ])
 
@@ -993,6 +1191,7 @@ def business_commands_keyboard():
         [btn("💬 .autoreply", callback_data="cmd:bautoreply"),
          btn("🌊 .antiflood", callback_data="cmd:bantiflood")],
         [btn("📨 .spam", callback_data="cmd:spam")],
+        [btn("💫 РП (в группе)", callback_data="cmd:rp", style=ST_GAME)],
         [btn("⬅️ Назад", callback_data="menu:commands", style=ST_NAV)],
     ])
 
@@ -1000,6 +1199,23 @@ def business_commands_keyboard():
 def games_keyboard():
     return InlineKeyboardMarkup([
         [btn("🎮 Крестики-нолики", callback_data="cmd:ttt", style=ST_GAME)],
+        [btn("⬅️ Назад", callback_data="menu:commands", style=ST_NAV)],
+    ])
+
+
+def rp_menu_keyboard():
+    return InlineKeyboardMarkup([
+        [btn("😘 Поцеловать", callback_data="cmd:rp_kiss", style=ST_GAME),
+         btn("🤗 Обнять", callback_data="cmd:rp_hug", style=ST_GAME)],
+        [btn("😗 Чмок", callback_data="cmd:rp_chmok", style=ST_GAME),
+         btn("🔞 Дроч", callback_data="cmd:rp_droch", style=ST_GAME)],
+        [btn("👊 Ударить", callback_data="cmd:rp_hit", style=ST_GAME),
+         btn("🤚 Погладить", callback_data="cmd:rp_pat", style=ST_GAME)],
+        [btn("🦷 Укусить", callback_data="cmd:rp_bite", style=ST_GAME),
+         btn("👅 Лизнуть", callback_data="cmd:rp_lick", style=ST_GAME)],
+        [btn("👋 Шлёпнуть", callback_data="cmd:rp_slap", style=ST_GAME),
+         btn("🦶 Пнуть", callback_data="cmd:rp_kick", style=ST_GAME)],
+        [btn("📊 Статистика РП", callback_data="cmd:rp_stats", style=ST_NAV)],
         [btn("⬅️ Назад", callback_data="menu:commands", style=ST_NAV)],
     ])
 
@@ -1012,7 +1228,7 @@ MENU_GREETING = (
     "• Вести варны, стоп-слова, приветствия\n"
     "• Работать через <b>Авторизацию чата</b>\n"
     "• Запускать игру «Крестики-нолики»\n"
-    "• РП-команды: поцеловать, обнять, чмок, дроч\n\n"
+    "• РП-команды: поцеловать, обнять, чмок, дроч и др.\n\n"
     f"🆘 <b>Поддержка:</b> @{SUPPORT_USERNAME}\n"
     f"📢 <b>Новости:</b> {NEWS_CHANNEL_TITLE}\n\n"
     "Команды в группах — только для админов."
@@ -1023,7 +1239,7 @@ MENU_COMMANDS_HEADER = (
     "• <b>Для групп</b> — команды с <code>/</code>.\n"
     "• <b>Для личных чатов</b> — команды с <code>.</code>.\n"
     "• <b>Игры</b> — развлечения.\n"
-    "• <b>РП</b> — поцеловать, обнять, чмок, дроч."
+    "• <b>РП</b> — ролевые команды."
 )
 
 MENU_HELP = (
@@ -1036,7 +1252,9 @@ MENU_HELP = (
     "• В группе: реплай на друга + <code>.крестики 2</code>\n\n"
     "<b>РП:</b>\n"
     "• В группе: реплай на друга + <code>.обнять</code>\n"
-    "• С доп. текстом: <code>.обнять крепко крепко</code>\n\n"
+    "• С @username: <code>.обнять @username</code>\n"
+    "• С доп. текстом: <code>.обнять крепко крепко</code>\n"
+    "• Список: <code>/rp</code>\n\n"
     f"🆘 <b>Поддержка:</b> @{SUPPORT_USERNAME}\n"
     f"📢 <b>Новости:</b> {NEWS_CHANNEL_TITLE}"
 )
@@ -1088,6 +1306,20 @@ COMMAND_DETAILS = {
         "<b>В группе:</b> ответь (реплаем) на друга и напиши "
         "<code>.крестики 2</code> — играете вдвоём.\n\n"
         "Первый — ❌, второй — ⭕."
+    ),
+    "rp": (
+        "💫 <b>РП-команды</b>\n\n"
+        "Доступно: поцеловать, дроч, чмок, обнять, ударить, "
+        "погладить, укусить, лизнуть, шлёпнуть, пнуть.\n\n"
+        "<b>Использование:</b>\n"
+        "• Реплай + <code>.обнять</code>\n"
+        "• <code>.обнять @username</code>\n"
+        "• <code>.обнять крепко крепко</code>\n\n"
+        "<b>Админ:</b>\n"
+        "• <code>/rpstats</code> — статистика\n"
+        "• <code>/rpset обнять текст</code> — изменить текст\n"
+        "• <code>/rpset обнять reset</code> — сбросить\n"
+        "• <code>/rplist</code> — все тексты"
     ),
 }
 
@@ -1174,6 +1406,7 @@ TITLES = {
     "menu:cmd_group": "👥 <b>Команды для групп</b>",
     "menu:cmd_business": "💬 <b>Команды для личных чатов</b>",
     "menu:games": "🎮 <b>Игры</b>",
+    "menu:rp": "💫 <b>РП-команды</b>",
     "menu:rules": "📖 <b>Правила чата</b>",
     "menu:help": "❓ <b>Помощь</b>",
     "menu:stats": "📊 <b>Статистика</b>",
@@ -1218,11 +1451,60 @@ async def menu_callback(update, context):
         await safe_edit(q, TITLES["menu:games"],
             parse_mode="HTML", reply_markup=games_keyboard())
         return
+    if data == "menu:rp":
+        await safe_edit(q, TITLES["menu:rp"],
+            parse_mode="HTML", reply_markup=rp_menu_keyboard())
+        return
     if data.startswith("cmd:"):
         key = data.split(":", 1)[1]
+        if key.startswith("rp_"):
+            short = key[3:]
+            alias_map = {
+                "kiss": "поцеловать",
+                "hug": "обнять",
+                "chmok": "чмок",
+                "droch": "дроч",
+                "hit": "ударить",
+                "pat": "погладить",
+                "bite": "укусить",
+                "lick": "лизнуть",
+                "slap": "шлёпнуть",
+                "kick": "пнуть",
+            }
+            rp_key = alias_map.get(short)
+            if rp_key and rp_key in RP_ACTIONS:
+                cfg = RP_ACTIONS[rp_key]
+                emoji = cfg.get("emoji", "💫")
+                text = (f"{emoji} <b>{esc(rp_key)}</b>\n\n"
+                        f"Использование:\n"
+                        f"• Реплай + <code>.{esc(rp_key)}</code>\n"
+                        f"• <code>.{esc(rp_key)} @username</code>\n"
+                        f"• <code>.{esc(rp_key)} доп. текст</code>")
+                back = InlineKeyboardMarkup([
+                    [btn("⬅️ К РП", callback_data="menu:rp", style=ST_NAV)],
+                    [btn("🏠 В главное меню", callback_data="menu:main", style=ST_NAV)],
+                ])
+                await safe_edit(q, text, parse_mode="HTML", reply_markup=back)
+                return
+            if short == "stats":
+                lines = ["📊 <b>РП-статистика</b>\n"]
+                if not rp_stats:
+                    lines.append("Пусто.")
+                else:
+                    for k, count in sorted(rp_stats.items(), key=lambda x: -x[1]):
+                        em = RP_ACTIONS.get(k, {}).get("emoji", "•")
+                        lines.append(f"{em} <code>{esc(k)}</code> — {count}")
+                back = InlineKeyboardMarkup([
+                    [btn("⬅️ К РП", callback_data="menu:rp", style=ST_NAV)],
+                    [btn("🏠 В главное меню", callback_data="menu:main", style=ST_NAV)],
+                ])
+                await safe_edit(q, "\n".join(lines), parse_mode="HTML", reply_markup=back)
+                return
         text = COMMAND_DETAILS.get(key, "Нет информации.")
         if key == "ttt":
             back_to = "menu:games"
+        elif key == "rp":
+            back_to = "menu:rp"
         elif key in ("mute", "tmute", "unmute", "ban", "kick", "unban", "warn",
                      "warns", "unwarn", "mutelist", "unmuteall", "antiflood",
                      "welcome", "setwelcome", "addfilter", "delfilter",
@@ -2579,16 +2861,18 @@ async def business_handler(update, context):
                 pass
             return
 
-        # РП-команды в бизнес-чате
         rp_key, rp_cfg = find_rp_action(command)
         if rp_key:
             extra = " ".join(parts[1:]).strip() if len(parts) > 1 else ""
             target_name = (business_chats.get(connection_id, {}).get(chat_id)
                            or "собеседник")
-            text_out = rp_cfg["template"].format(
+            template = rp_pick_variant(rp_key, rp_cfg)
+            text_out = template.format(
                 a="<b>Ты</b>", b=f"<b>{esc(target_name)}</b>")
             if extra:
                 text_out += f" {esc(extra)}"
+            emoji = rp_cfg.get("emoji", "💫")
+            text_out = f"{emoji} " + text_out
             try:
                 await context.bot.send_message(chat_id=chat_id,
                     text=text_out, parse_mode="HTML",
@@ -2598,6 +2882,9 @@ async def business_handler(update, context):
                     message_ids=[msg.message_id])
             except Exception:
                 pass
+            rp_stats[rp_key] += 1
+            mark_dirty()
+            save_state()
             return
 
         if command in {".крестики", "/крестики", ".ттт", "/ттт", ".ttt", "/ttt"}:
@@ -2903,8 +3190,17 @@ async def normal_handler(update, context):
     rp_first = text_lower.split()[0] if text_lower.split() else ""
     rp_key, rp_cfg = find_rp_action(rp_first)
     if rp_key:
-        extra = text[len(text.split()[0]):].strip() if len(text.split()) > 1 else ""
-        await rp_action(update, context, rp_key, rp_cfg, extra)
+        rest = text[len(text.split()[0]):].strip() if len(text.split()) > 1 else ""
+        target_arg = None
+        extra = ""
+        if rest:
+            parts_rp = rest.split()
+            if parts_rp[0].startswith("@") or parts_rp[0].lstrip("-").isdigit():
+                target_arg = parts_rp[0]
+                extra = " ".join(parts_rp[1:]).strip()
+            else:
+                extra = rest
+        await rp_action(update, context, rp_key, rp_cfg, extra, target_arg=target_arg)
         return
 
     ttt_first = text_lower.split()[0] if text_lower.split() else ""
@@ -2936,6 +3232,9 @@ async def normal_handler(update, context):
         "/setrules": setrules, "/rules": rules_cmd,
         "/schedule": schedule_add, "/listschedules": schedule_list,
         "/delschedule": schedule_del, "/demote": demote,
+        "/rp": rp_menu_cmd, "/рп": rp_menu_cmd,
+        "/rpstats": rp_stats_cmd,
+        "/rpset": rp_set_cmd, "/rplist": rp_list_cmd,
     }
     handler = handlers.get(command)
     if handler:
