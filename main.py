@@ -2,6 +2,7 @@ import os
 import json
 import time
 import html
+import random
 import asyncio
 import logging
 import secrets
@@ -44,7 +45,6 @@ SUPPORT_URL = "https://t.me/Cevnty"
 NEWS_CHANNEL_URL = "https://t.me/ttpchatguar"
 NEWS_CHANNEL_TITLE = "TTP Chat Guar"
 
-# ─── Стили кнопок ───
 ST_NAV = "primary"
 ST_ACTION = "danger"
 ST_OK = "success"
@@ -136,6 +136,78 @@ _last_save_ts = 0.0
 def mark_dirty():
     global _state_dirty
     _state_dirty = True
+
+
+# ─── РП-команды ───
+# Шаблоны: {a} — автор, {b} — цель, {extra} — доп. текст (если есть)
+RP_ACTIONS = {
+    "поцеловать": {
+        "aliases": (".поцеловать", "/поцеловать", ".поцелуй", "/поцелуй"),
+        "template": "{a} нежно поцеловал(а) {b}",
+    },
+    "дроч": {
+        "aliases": (".дроч", "/дроч", ".дрочить", "/дрочить"),
+        "template": "{a} подрочил(а) на {b}",
+    },
+    "чмок": {
+        "aliases": (".чмок", "/чмок", ".чмокнуть", "/чмокнуть"),
+        "template": "{a} нежно чмокнул(а) {b}",
+    },
+    "обнять": {
+        "aliases": (".обнять", "/обнять", ".обними", "/обними"),
+        "template": "{a} обнял(а) {b}",
+    },
+}
+
+
+def find_rp_action(word):
+    """Возвращает (key, config) если word — РП-команда, иначе (None, None)."""
+    w = word.lower()
+    for key, cfg in RP_ACTIONS.items():
+        if w in cfg["aliases"]:
+            return key, cfg
+    return None, None
+
+
+async def rp_action(update, context, key, cfg, extra_text):
+    msg = update.message
+    if not msg or not msg.from_user:
+        return
+
+    actor = msg.from_user
+    actor_name = actor.full_name or str(actor.id)
+
+    target = None
+    if msg.reply_to_message and msg.reply_to_message.from_user:
+        target = msg.reply_to_message.from_user
+    elif msg.chat.type == "private":
+        target = context.bot
+
+    if target is None:
+        await msg.reply_text(
+            f"😘 Чтобы выполнить <code>{esc(key)}</code>, ответь (реплаем) "
+            f"на сообщение или напиши в личке с ботом.",
+            parse_mode="HTML")
+        return
+
+    if target.id == actor.id:
+        await msg.reply_text("❌ Нельзя применить к самому себе.")
+        return
+
+    if getattr(target, "is_bot", False) and msg.chat.type != "private":
+        await msg.reply_text("❌ Нельзя применить к боту.")
+        return
+
+    target_name = target.full_name or str(target.id)
+
+    text = cfg["template"].format(
+        a=f"<b>{esc(actor_name)}</b>",
+        b=f"<b>{esc(target_name)}</b>")
+
+    if extra_text:
+        text += f" {esc(extra_text)}"
+
+    await msg.reply_text(text, parse_mode="HTML")
 
 
 # ─── Media ───
@@ -939,7 +1011,8 @@ MENU_GREETING = (
     "• Автоматически удалять спам и флуд\n"
     "• Вести варны, стоп-слова, приветствия\n"
     "• Работать через <b>Авторизацию чата</b>\n"
-    "• Запускать игру «Крестики-нолики»\n\n"
+    "• Запускать игру «Крестики-нолики»\n"
+    "• РП-команды: поцеловать, обнять, чмок, дроч\n\n"
     f"🆘 <b>Поддержка:</b> @{SUPPORT_USERNAME}\n"
     f"📢 <b>Новости:</b> {NEWS_CHANNEL_TITLE}\n\n"
     "Команды в группах — только для админов."
@@ -949,7 +1022,8 @@ MENU_COMMANDS_HEADER = (
     "📋 <b>Команды</b>\n\n"
     "• <b>Для групп</b> — команды с <code>/</code>.\n"
     "• <b>Для личных чатов</b> — команды с <code>.</code>.\n"
-    "• <b>Игры</b> — развлечения."
+    "• <b>Игры</b> — развлечения.\n"
+    "• <b>РП</b> — поцеловать, обнять, чмок, дроч."
 )
 
 MENU_HELP = (
@@ -960,6 +1034,9 @@ MENU_HELP = (
     "<b>Игра:</b>\n"
     "• В личке с ботом: <code>.крестики 2</code> — против бота\n"
     "• В группе: реплай на друга + <code>.крестики 2</code>\n\n"
+    "<b>РП:</b>\n"
+    "• В группе: реплай на друга + <code>.обнять</code>\n"
+    "• С доп. текстом: <code>.обнять крепко крепко</code>\n\n"
     f"🆘 <b>Поддержка:</b> @{SUPPORT_USERNAME}\n"
     f"📢 <b>Новости:</b> {NEWS_CHANNEL_TITLE}"
 )
@@ -2502,6 +2579,27 @@ async def business_handler(update, context):
                 pass
             return
 
+        # РП-команды в бизнес-чате
+        rp_key, rp_cfg = find_rp_action(command)
+        if rp_key:
+            extra = " ".join(parts[1:]).strip() if len(parts) > 1 else ""
+            target_name = (business_chats.get(connection_id, {}).get(chat_id)
+                           or "собеседник")
+            text_out = rp_cfg["template"].format(
+                a="<b>Ты</b>", b=f"<b>{esc(target_name)}</b>")
+            if extra:
+                text_out += f" {esc(extra)}"
+            try:
+                await context.bot.send_message(chat_id=chat_id,
+                    text=text_out, parse_mode="HTML",
+                    business_connection_id=connection_id)
+                await context.bot.delete_business_messages(
+                    business_connection_id=connection_id,
+                    message_ids=[msg.message_id])
+            except Exception:
+                pass
+            return
+
         if command in {".крестики", "/крестики", ".ттт", "/ттт", ".ttt", "/ttt"}:
             await context.bot.send_message(chat_id=chat_id,
                 text="🎮 <b>Крестики-нолики</b>\n\n"
@@ -2800,6 +2898,14 @@ async def normal_handler(update, context):
                 context.args = ["show"]
                 await antiflood_cmd(update, context)
             return
+
+    # РП-команды
+    rp_first = text_lower.split()[0] if text_lower.split() else ""
+    rp_key, rp_cfg = find_rp_action(rp_first)
+    if rp_key:
+        extra = text[len(text.split()[0]):].strip() if len(text.split()) > 1 else ""
+        await rp_action(update, context, rp_key, rp_cfg, extra)
+        return
 
     ttt_first = text_lower.split()[0] if text_lower.split() else ""
     if ttt_first in (".крестики", "/крестики", ".ттт", "/ттт", ".ttt", "/ttt"):
